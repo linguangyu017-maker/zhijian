@@ -85,6 +85,7 @@ export type BoardApi = {
   restoreSeed: () => void
   acceptNotionPage: (page: NotionPage, at?: Point) => Promise<void>
   refreshNotionSelection: () => Promise<void>
+  copyImage: () => Promise<void>
   copySelection: () => void
   paste: (at?: Point | null) => void
   placeImages: (files: File[], at?: Point) => Promise<void>

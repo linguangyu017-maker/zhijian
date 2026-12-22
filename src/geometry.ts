@@ -1,5 +1,7 @@
 import type { ArrowItem, Camera, Handle, Item, Point, Rect, Side } from './types'
 
+import { figurePath } from './flow'
+let hitContext: CanvasRenderingContext2D | null
 export function clamp(n: number, min: number, max: number) {
   return Math.min(max, Math.max(min, n))
 }
@@ -58,6 +60,19 @@ export function toLocal(item: Item, point: Point): Point {
 export function itemBounds(item: Item, items: Item[] = []): Rect {
   if (item.type === 'arrow') {
     const { a, b } = resolveEnds(item, items)
+    if(item.route==='curve'){
+      const points=arrowSegments(a,b,item.route).map(([p])=>p)
+      const center=connectionCenter(a,b,item.route)
+      if(item.label){
+        const half=item.label.length*7+6
+        points.push({x:center.x-half,y:center.y-12},{x:center.x+half,y:center.y+12})
+      }
+      return boundsOfPoints([...points,b])
+    }
+    if(item.label) {
+      const dx=Math.max(item.label.length*7+6, Math.abs(a.x-b.x)/2), dy=Math.max(12,Math.abs(a.y-b.y)/2)
+      return { x:(a.x+b.x)/2-dx, y:(a.y+b.y)/2-dy, w:dx*2, h:dy*2 }
+    }
     const x = Math.min(a.x, b.x)
     const y = Math.min(a.y, b.y)
     return { x, y, w: Math.max(12, Math.abs(b.x - a.x)), h: Math.max(12, Math.abs(b.y - a.y)) }
@@ -112,6 +127,12 @@ export function anchorPoint(item: Item, side: Side): Point {
   const center = { x: b.x + b.w / 2, y: b.y + b.h / 2 }
   const local =
     side === 'n' ? { x: center.x, y: b.y } : side === 's' ? { x: center.x, y: b.y + b.h } : side === 'w' ? { x: b.x, y: center.y } : { x: b.x + b.w, y: center.y }
+  if (item.type === 'rect' && item.figure) {
+    const offset = item.figure === 'triangle' ? .25 : item.figure === 'input' || item.figure === 'manual' ? .09 : 0
+    if (side === 'w') local.x += b.w*offset
+    if (side === 'e') local.x -= b.w*offset
+    if (side === 's' && item.figure === 'document') local.y -= b.h*.13
+  }
   if (item.type === 'arrow' || item.type === 'path') return local
   return rotatePoint(local, center, rotationOf(item))
 }
@@ -130,7 +151,29 @@ export function closestSide(item: Item, p: Point): Side {
   return distances[0][0]
 }
 
-export function arrowSegments(a: Point, b: Point): [Point, Point][] {
+export function connectionCenter(a:Point,b:Point,route?:ArrowItem['route']){
+  const center={x:(a.x+b.x)/2,y:(a.y+b.y)/2}
+  if(route==='curve'){
+    const dx=Math.abs(b.x-a.x), dy=Math.abs(b.y-a.y)
+    const bow=Math.min(72,Math.max(0,Math.max(dx,dy)*.2-Math.min(dx,dy)*.5))
+    if(dx>=dy)center.y-=bow
+    else center.x+=bow
+  }
+  return center
+}
+
+export function arrowSegments(a: Point, b: Point, route: 'straight' | 'elbow' | 'curve' = 'elbow'): [Point, Point][] {
+  if (route === 'straight') return [[a,b]]
+  if (route === 'curve') {
+    const horizontal = Math.abs(b.x-a.x) >= Math.abs(b.y-a.y)
+    const center=connectionCenter(a,b,route)
+    const ox=center.x-(a.x+b.x)/2, oy=center.y-(a.y+b.y)/2
+    const points = Array.from({length:49}, (_,i)=>{
+      const t=i/48, smooth=t*t*(3-2*t), bend=1.5*t-1.5*t*t+t*t*t
+      return {x:a.x+(b.x-a.x)*(horizontal?bend:smooth)+ox*4*t*(1-t), y:a.y+(b.y-a.y)*(horizontal?smooth:bend)+oy*4*t*(1-t)}
+    })
+    return points.slice(1).map((p,i)=>[points[i],p])
+  }
   const dx = b.x - a.x
   const dy = b.y - a.y
   if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return [[a, b]]
@@ -177,7 +220,9 @@ function hits(item: Item, point: Point, slack: number, items: Item[]) {
   const p = toLocal(item, point)
   if (item.type === 'arrow') {
     const { a, b } = resolveEnds(item, items)
-    return arrowSegments(a, b).some(([p1, p2]) => distToSeg(p, p1, p2) <= slack + item.strokeWidth / 2)
+    const center=connectionCenter(a,b,item.route)
+    if(item.label && Math.abs(p.x-center.x)<item.label.length*7+6 && Math.abs(p.y-center.y)<12) return true
+    return arrowSegments(a, b, item.route).some(([p1, p2]) => distToSeg(p, p1, p2) <= slack + item.strokeWidth / 2)
   }
   if (item.type === 'path') {
     const b = boundsOfPoints(item.points)
@@ -194,6 +239,10 @@ function hits(item: Item, point: Point, slack: number, items: Item[]) {
     const dx = (p.x - (item.x + rx)) / rx
     const dy = (p.y - (item.y + ry)) / ry
     return dx * dx + dy * dy <= 1
+  }
+  if (item.type === 'rect' && item.figure && typeof document !== 'undefined') {
+    hitContext ??= document.createElement('canvas').getContext('2d')
+    if (hitContext) return hitContext.isPointInPath(new Path2D(figurePath(item.figure,item.w,item.h)), p.x-item.x,p.y-item.y)
   }
   if (item.type === 'diamond') {
     const dx = Math.abs(p.x - (item.x + item.w / 2)) / (item.w / 2)

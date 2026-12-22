@@ -3,6 +3,9 @@ import { freshMindRoot, mindAnchor, normalizeMindRoot, refitMind } from './mind'
 import type { AlignX, AlignY, Camera, DistributeAxis, EndRef, Handle, ImageItem, Item, MindItem, ObjectAlign, Point, Prefs, Rect, ShapeItem, StylePatch, TextItem, Tool, VideoItem } from './types'
 import { BOX_FONT, DEFAULT_PREFS, boardBackground, fontIdOf, fontStack, penStyleOf } from './types'
 
+import { figures } from './types'
+import { known, lineOptions, padding } from './flow'
+import { cleanRuns } from './rich'
 const TYPES = new Set(['sticky', 'text', 'rect', 'ellipse', 'diamond', 'frame', 'table', 'mind', 'path', 'arrow', 'image', 'video', 'notion'])
 
 export const TABLE_MAX_ROWS = 16
@@ -78,14 +81,15 @@ function readItem(raw: unknown): Item | null {
     h: num(r.h, 120),
     z: num(r.z, 1),
   }
+  const runs = cleanRuns(r.runs, str(r.text).length)
   switch (r.type) {
     case 'sticky':
-      return { ...box, type: 'sticky', text: str(r.text), color: str(r.color, DEFAULT_PREFS.sticky), fontSize: num(r.fontSize, BOX_FONT), ...alignOf(r), ...spin(r) }
+      return { ...box, type: 'sticky', text: str(r.text), runs, color: str(r.color, DEFAULT_PREFS.sticky), fontSize: num(r.fontSize, BOX_FONT), ...alignOf(r), ...spin(r) }
     case 'text':
       return fitTextItem({
         ...box,
         type: 'text',
-        text: str(r.text),
+        text: str(r.text), runs,
         color: str(r.color, DEFAULT_PREFS.textColor),
         fontSize: num(r.fontSize, 20),
         ...alignOf(r),
@@ -97,7 +101,8 @@ function readItem(raw: unknown): Item | null {
       return fitShapeFont({
         ...box,
         type: r.type,
-        text: str(r.text),
+        figure: r.type === 'rect' ? known(figures,r.figure) : undefined,
+        text: str(r.text), runs,
         fill: str(r.fill, '#FFFFFF'),
         stroke: str(r.stroke, '#221E1A'),
         fontSize: num(r.fontSize, BOX_FONT),
@@ -137,6 +142,8 @@ function readItem(raw: unknown): Item | null {
       return {
         ...box,
         type: 'arrow',
+        ...lineOptions(r),
+        label: str(r.label).slice(0,80),
         x2: num(r.x2, box.x + 80),
         y2: num(r.y2, box.y),
         stroke: str(r.stroke, '#221E1A'),
@@ -281,7 +288,7 @@ export function fitTextItem<T extends TextItem>(item: T): T {
   }
   let widest = item.fontSize
   if (textMeasure) {
-    textMeasure.font = `${weight} ${item.fontSize}px ${fontStack(item.fontFamily)}`
+    textMeasure.font = `${item.runs?.some(r=>r.format.bold) ? 750 : weight} ${item.fontSize}px ${fontStack(item.fontFamily)}`
     for (const line of lines) {
       const content = line || ' '
       const gaps = Math.max(0, [...content].length - 1)
@@ -297,9 +304,8 @@ export function fitTextItem<T extends TextItem>(item: T): T {
 }
 
 function shapeInner(item: ShapeItem) {
-  const padX = item.w * (item.type === 'diamond' ? 0.24 : item.type === 'ellipse' ? 0.16 : 0.12)
-  const padY = item.h * (item.type === 'diamond' ? 0.28 : item.type === 'ellipse' ? 0.2 : 0.18)
-  return { w: Math.max(8, item.w - padX * 2), h: Math.max(8, item.h - padY * 2) }
+  const [x,t,b]=padding(item)
+  return { w:Math.max(8,item.w*(1-2*x)), h:Math.max(8,item.h*(1-t-b)) }
 }
 
 export function shapeFontCap(item: ShapeItem) {
@@ -541,6 +547,7 @@ export function createItem(tool: Tool, at: Point, id: string, z: number, prefs: 
     return {
       id,
       type: tool,
+      ...(tool==='rect' ? {figure:prefs.figure} : {}),
       x: at.x,
       y: at.y,
       w: size.w,
@@ -612,7 +619,7 @@ export function createItem(tool: Tool, at: Point, id: string, z: number, prefs: 
     }
   }
   if (tool === 'arrow') {
-    return { id, type: 'arrow', x: at.x, y: at.y, x2: at.x, y2: at.y, w: 0, h: 0, z, stroke: prefs.stroke, strokeWidth: prefs.arrowWidth }
+    return { id, type: 'arrow', x: at.x, y: at.y, x2: at.x, y2: at.y, w: 0, h: 0, z, stroke: prefs.stroke, strokeWidth: prefs.arrowWidth, ...lineOptions(prefs) }
   }
   return null
 }

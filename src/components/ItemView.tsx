@@ -28,6 +28,8 @@ function placed(item: Item): CSSProperties {
   }
 }
 
+import { figurePath, padding } from '../flow'
+import { RichText } from './RichEditor'
 export function ItemView({ item, editing, cell, selected }: { item: Item; editing: boolean; cell?: TableCell | null; selected?: boolean }) {
   const board = useBoard()
   if (item.type === 'arrow' || item.type === 'path') return null
@@ -37,7 +39,7 @@ export function ItemView({ item, editing, cell, selected }: { item: Item; editin
       <div className="item sticky" style={{ ...style, background: item.color }}>
         <span className="fold" />
         <div className={`body ${editing ? 'hidden' : ''} ${item.text ? '' : 'ghost'}`} style={{ ...alignBox(item.alignX, item.alignY), fontSize: item.fontSize, fontFamily: fontStack(item.fontFamily) }}>
-          <div>{item.text || '写点什么'}</div>
+          <div>{item.text ? <RichText item={item}/> : '写点什么'}</div>
         </div>
       </div>
     )
@@ -46,7 +48,7 @@ export function ItemView({ item, editing, cell, selected }: { item: Item; editin
     const display = item.fontSize >= 36
     return (
       <div className={`item text-item ${display ? 'display' : ''}`} style={{ ...style, color: item.color, fontSize: item.fontSize, fontFamily: fontStack(item.fontFamily), ...alignBox(item.alignX, item.alignY) }}>
-        <div className={`${editing ? 'hidden' : ''} ${item.text ? '' : 'ghost'}`}>{item.text || '文字'}</div>
+        <div className={`${editing ? 'hidden' : ''} ${item.text ? '' : 'ghost'}`}>{item.text ? <RichText item={item}/> : '文字'}</div>
       </div>
     )
   }
@@ -134,10 +136,11 @@ export function ItemView({ item, editing, cell, selected }: { item: Item; editin
       </article>
     )
   }
+  const [px,pt,pb]=padding(item)
   const ink = inkOn(item.fill, board.background)
   return (
     <div className={`item shape ${item.type}`} style={{ ...style, color: ink }}>
-      {item.type === 'diamond' ? (
+      {item.figure ? <svg className="diamond-svg"><path d={figurePath(item.figure,item.w,item.h)} fill={item.fill} stroke={item.stroke} strokeWidth="1.8" strokeLinejoin="round"/></svg> : item.type === 'diamond' ? (
         <svg className="diamond-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
           <polygon points="50,1.5 98.5,50 50,98.5 1.5,50" fill={item.fill} stroke={item.stroke} strokeWidth="1.6" vectorEffect="non-scaling-stroke" />
         </svg>
@@ -145,8 +148,8 @@ export function ItemView({ item, editing, cell, selected }: { item: Item; editin
         <div className="shape-face" style={{ background: item.fill === 'transparent' ? 'transparent' : item.fill, borderColor: item.stroke }} />
       )}
       {(item.text || editing) && (
-        <div className={`shape-label ${editing ? 'hidden' : ''}`} style={{ ...alignBox(item.alignX, item.alignY), fontSize: item.fontSize, fontFamily: fontStack(item.fontFamily) }}>
-          <div>{item.text}</div>
+        <div className={`shape-label ${editing ? 'hidden' : ''}`} style={{ inset: (pt*100)+'% '+(px*100)+'% '+(pb*100)+'%', ...alignBox(item.alignX, item.alignY), fontSize: item.fontSize, fontFamily: fontStack(item.fontFamily) }}>
+          <div><RichText item={item}/></div>
         </div>
       )}
     </div>

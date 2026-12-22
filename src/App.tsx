@@ -40,7 +40,7 @@ import { captureLibraryThumb } from './thumb'
 import { adoptSession, boardSessionId, isFreshBoard, startsOnHome } from './session'
 import { publishShare, readShare, sharedBoardId, sharedBoardMode, type ShareLinks } from './share'
 import { filesFromClipboard, mediaItemFromFile } from './images'
-import { exportViewport } from './paint'
+import { exportViewport, selectionImage } from './paint'
 import type { Camera, DistributeAxis, Item, ObjectAlign, Point, Prefs, StylePatch, TableCell, Tool } from './types'
 import { DEFAULT_BACKGROUND, DEFAULT_PREFS } from './types'
 
@@ -329,6 +329,26 @@ export function App() {
     },
     [commit, setSelection],
   )
+
+  const copyImage = useCallback(async () => {
+    const ids = [...expandGroupIds(itemsRef.current, selectionRef.current)]
+    if (!ids.length) return toast('请先选择要复制的对象')
+    try {
+      const image = selectionImage(itemsRef.current, ids, backgroundRef.current)
+      try {
+        await navigator.clipboard.write([new ClipboardItem({'image/png': image})])
+        toast('已复制选区图片')
+      } catch {
+        const url = URL.createObjectURL(await image)
+        const link = document.createElement('a')
+        link.href = url
+        link.download = '纸间选区.png'
+        link.click()
+        window.setTimeout(()=>URL.revokeObjectURL(url),30000)
+        toast('无法写入剪贴板，已改为下载 PNG')
+      }
+    } catch { toast('选区图片生成失败，请缩小选区重试') }
+  },[toast])
 
   const copySelection = useCallback(() => {
     const members = expandGroupIds(itemsRef.current, selectionRef.current)
@@ -1061,6 +1081,7 @@ export function App() {
     restoreSeed,
     acceptNotionPage,
     refreshNotionSelection,
+    copyImage,
     copySelection,
     paste,
     placeImages,
@@ -1222,7 +1243,7 @@ export function App() {
       const target = event.target
       if (target instanceof HTMLElement) {
         const tag = target.tagName
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'VIDEO' || target.isContentEditable) return
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'VIDEO' || target.isContentEditable) return
       }
       if (api.previewId) return
       if (event.key === ' ') {
@@ -1268,7 +1289,8 @@ export function App() {
       }
       if (meta && key === 'c') {
         event.preventDefault()
-        api.copySelection()
+        if(event.shiftKey) void api.copyImage()
+        else api.copySelection()
         return
       }
       if (meta && key === 'a') {
@@ -1352,7 +1374,11 @@ export function App() {
           api.setEditingId(item.id)
           return
         }
-        if (item && item.type !== 'arrow' && item.type !== 'path' && item.type !== 'notion' && item.type !== 'image') {
+        if (item?.type === 'arrow') {
+          document.querySelector<HTMLInputElement>('.line-label')?.select()
+          return
+        }
+        if (item && item.type !== 'path' && item.type !== 'notion' && item.type !== 'image') {
           api.freshEdit.current = null
           api.setEditingId(item.id)
         }
@@ -1375,6 +1401,7 @@ export function App() {
         f: 'frame',
         x: 'trash',
       }
+      if(key==='r') api.patchPrefs({figure:undefined})
       if (shortcuts[key]) api.setTool(shortcuts[key])
     }
     const onKeyUp = (event: KeyboardEvent) => {

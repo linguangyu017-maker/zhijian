@@ -1,9 +1,11 @@
+import { endpoints, padding } from '../flow'
+import { RichEditor } from './RichEditor'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent } from 'react'
 import { useBoard } from '../context'
 import {
   anchorPoint,
-  arrowSegments,
+  arrowSegments, connectionCenter,
   clamp,
   closestSide,
   contrastInk,
@@ -236,6 +238,7 @@ export function BoardCanvas() {
   function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
     if (event.button === 2) return
     const target = event.target as HTMLElement
+    if(document.activeElement?.matches('.line-label')) (document.activeElement as HTMLInputElement).blur()
     if (target.closest('.editor, .notion-link, a, input, textarea, .mind-add, .mind-drop')) return
     event.preventDefault()
     try {
@@ -628,6 +631,11 @@ export function BoardCanvas() {
       board.setPreview(hit.id)
       return
     }
+    if (hit?.type === 'arrow') {
+      board.setSelection([hit.id])
+      requestAnimationFrame(()=>document.querySelector<HTMLInputElement>('.line-label')?.select())
+      return
+    }
     if (hit?.type === 'mind') {
       const box = mindNodeAt(hit, world)
       if (!box) return
@@ -737,15 +745,15 @@ export function BoardCanvas() {
           .map((item) => {
             if (item.type === 'arrow') {
               const { a, b } = resolveEnds(item, board.items)
-              const d = segmentsToPath(arrowSegments(a, b))
+              const center=connectionCenter(a,b,item.route)
+              const parts = arrowSegments(a,b,item.route)
               return (
                 <svg key={item.id} className="ink" style={{ zIndex: item.z }}>
-                  <defs>
-                    <marker id={`head-${item.id}`} markerWidth="8" markerHeight="8" refX="6.2" refY="3" orient="auto">
-                      <path d="M0 0 L7 3 L0 6 Z" fill={item.stroke} />
-                    </marker>
-                  </defs>
-                  <path d={d} stroke={item.stroke} strokeWidth={item.strokeWidth} fill="none" markerEnd={`url(#head-${item.id})`} />
+                  <g stroke={item.stroke} strokeWidth={item.strokeWidth} strokeLinejoin="round" fill="none">
+                    <path d={segmentsToPath(parts)} strokeDasharray={item.dashed?'8 6':undefined} />
+                    {endpoints(parts,item,item.strokeWidth).map(({d,fill},i)=>d && <path key={i} d={d} fill={fill?item.stroke:'none'}/>)}
+                  </g>
+                  {item.label && <text x={center.x} y={center.y} textAnchor="middle" dominantBaseline="central" fontSize={14} fill={item.stroke} stroke={board.background} strokeWidth={5} paintOrder="stroke">{item.label}</text>}
                 </svg>
               )
             }
@@ -969,11 +977,12 @@ function BoardEditor({ item, camera }: { item: Item; camera: Camera }) {
     const extra = Math.max(0, box - content)
     el.style.paddingTop = `${alignY === 'bottom' ? extra : extra / 2}px`
   })
+  if ('text' in item) return <RichEditor key={item.id} item={item} style={editorStyle(item,camera,board.background)} />
   return (
     <textarea
       ref={ref}
       key={cell ? `${item.id}-${cell.row}-${cell.col}` : nodeId ? `${item.id}-${nodeId}` : item.id}
-      className={`editor ${item.type === 'text' ? 'fit' : ''} ${item.type === 'mind' && nodeId === item.root.id ? 'mind-root' : ''} ${item.type === 'mind' && nodeId !== item.root.id ? 'mind-branch' : ''}`}
+      className={`editor  ${item.type === 'mind' && nodeId === item.root.id ? 'mind-root' : ''} ${item.type === 'mind' && nodeId !== item.root.id ? 'mind-branch' : ''}`}
       style={item.type === 'table' ? tableEditorStyle(item, camera, cell ?? { row: 0, col: 0 }, board.background) : item.type === 'mind' ? mindEditorStyle(item, camera, nodeId ?? item.root.id) : editorStyle(item, camera, board.background)}
       defaultValue={item.type === 'table' && cell ? item.cells[cell.row * item.cols + cell.col] ?? '' : item.type === 'mind' && nodeId ? findMindNode(item.root, nodeId)?.text ?? '' : readEditable(item)}
       placeholder={item.type === 'mind' ? mindLabel('', nodeId === item.root.id ? 0 : 1) : undefined}
@@ -1181,9 +1190,10 @@ function editorStyle(item: Item, camera: Camera, paper: string): CSSProperties {
   const screen = worldToScreen(item.x, item.y, camera)
   const shape = item.type === 'rect' || item.type === 'ellipse' || item.type === 'diamond'
   const sticky = item.type === 'sticky'
-  const padX = (sticky ? 18 : shape ? item.w * 0.12 : 2) * zoom
-  const padTop = (sticky ? 16 : shape ? item.h * 0.18 : 2) * zoom
-  const padBottom = (sticky ? 18 : shape ? item.h * 0.18 : 2) * zoom
+  const [px,pt,pb]=shape ? padding(item) : [0,0,0]
+  const padX = (sticky ? 18 : shape ? item.w * px : 2) * zoom
+  const padTop = (sticky ? 16 : shape ? item.h * pt : 2) * zoom
+  const padBottom = (sticky ? 18 : shape ? item.h * pb : 2) * zoom
   const fontSize = 'fontSize' in item ? item.fontSize : 15
   const color = shape && 'fill' in item ? inkOn(item.fill, paper) : '#221E1A'
   const align = 'alignX' in item ? item.alignX : 'left'

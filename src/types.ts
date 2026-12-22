@@ -1,3 +1,18 @@
+export const figures = {
+  square: '直角矩形', round: '圆角矩形', triangle: '三角形', hex: '六边形', star: '五角星',
+  terminal: '开始 / 结束', input: '输入 / 输出', process: '子流程', database: '数据库', document: '文档', manual: '手动操作', delay: '延迟',
+}
+export type Figure = keyof typeof figures
+export const routes = { elbow: '折线', straight: '直线', curve: '曲线' }
+export const marks = { none: '无', arrow: '实心箭头', open: '开放箭头', dot: '圆点', diamond: '菱形', bar: '短线' }
+export type LineOptions = {
+  route?: keyof typeof routes
+  startMark?: keyof typeof marks
+  endMark?: keyof typeof marks
+  dashed?: boolean
+}
+export type Format = { bold?: boolean; italic?: boolean; underline?: boolean; strike?: boolean; color?: string; highlight?: boolean; link?: string }
+export type Run = { start: number; end: number; format: Format }
 export type Tool =
   | 'select'
   | 'hand'
@@ -70,6 +85,7 @@ export function fontStack(value: unknown) {
 export interface StickyItem extends Box {
   type: 'sticky'
   text: string
+  runs?: Run[]
   color: string
   fontSize: number
   fontFamily: FontId
@@ -80,6 +96,7 @@ export interface StickyItem extends Box {
 export interface TextItem extends Box {
   type: 'text'
   text: string
+  runs?: Run[]
   color: string
   fontSize: number
   fontFamily: FontId
@@ -88,8 +105,10 @@ export interface TextItem extends Box {
 }
 
 export interface ShapeItem extends Box {
+  figure?: Figure
   type: 'rect' | 'ellipse' | 'diamond'
   text: string
+  runs?: Run[]
   fill: string
   stroke: string
   fontSize: number
@@ -149,7 +168,8 @@ export interface PathItem extends Box {
   penStyle: PenStyle
 }
 
-export interface ArrowItem extends Box {
+export interface ArrowItem extends Box, LineOptions {
+  label?: string
   type: 'arrow'
   x2: number
   y2: number
@@ -221,7 +241,8 @@ export const FONT_SIZES = [8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 48, 56
 
 export const BOX_FONT = 15
 
-export type Prefs = {
+export type Prefs = LineOptions & {
+  figure?: Figure
   sticky: string
   fill: string
   textColor: string

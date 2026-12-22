@@ -3,6 +3,7 @@ import type { PointerEvent as ReactPointerEvent, ReactElement } from 'react'
 import { createPortal } from 'react-dom'
 import { COLOR_BOARD, clamp01, colorToHsv, hsvToHex, parseHex, sameColor } from '../color'
 import type { Hsv } from '../color'
+import { FigurePicker, LineTools } from './FlowTools'
 import { useBoard } from '../context'
 import { addMindChild, canGrowMind, mindAnchor, mindParentId, refitMind, removeMindNode } from '../mind'
 import { applyStyle, editableField, paintTableCell, resizeTable, reverseArrow, tableCellFill, TABLE_MAX_COLS, TABLE_MAX_ROWS } from '../model'
@@ -19,10 +20,8 @@ import {
   ArrowIcon,
   BackIcon,
   CopyIcon,
-  DiamondIcon,
   DistributeHIcon,
   DistributeVIcon,
-  EllipseIcon,
   EraserIcon,
   FitIcon,
   FrameIcon,
@@ -32,7 +31,6 @@ import {
   LockIcon,
   MindIcon,
   PenIcon,
-  RectIcon,
   RedoIcon,
   TableIcon,
   SelectIcon,
@@ -49,9 +47,6 @@ const TOOLS: { id: Tool; label: string; key: string; icon: ReactElement }[] = [
   { id: 'hand', label: '平移', key: 'H', icon: <HandIcon /> },
   { id: 'sticky', label: '便签', key: 'N', icon: <StickyIcon /> },
   { id: 'text', label: '文字', key: 'T', icon: <TextIcon /> },
-  { id: 'rect', label: '矩形', key: 'R', icon: <RectIcon /> },
-  { id: 'ellipse', label: '椭圆', key: 'O', icon: <EllipseIcon /> },
-  { id: 'diamond', label: '菱形', key: 'D', icon: <DiamondIcon /> },
   { id: 'table', label: '表格', key: 'B', icon: <TableIcon /> },
   { id: 'mind', label: '导图', key: 'M', icon: <MindIcon /> },
   { id: 'arrow', label: '连线', key: 'L', icon: <ArrowIcon /> },
@@ -250,6 +245,7 @@ export function ArrowBar() {
   if (board.tool !== 'arrow') return null
   return (
     <div className="pen-bar" aria-label="连线样式">
+      <LineTools />
       <ColorControl label="连线颜色" color={board.prefs.stroke} field="pen" />
       <span className="rule" />
       <PenWidths active={nearestWidth(board.prefs.arrowWidth)} color={board.prefs.stroke} onPick={(arrowWidth) => board.patchPrefs({ arrowWidth })} />
@@ -328,6 +324,7 @@ export function Toolbar() {
           >
             {tool.icon}
           </button>
+          {tool.id === 'text' && <FigurePicker />}
         </span>
       ))}
     </aside>
@@ -336,7 +333,7 @@ export function Toolbar() {
 
 export function SelectionBar() {
   const board = useBoard()
-  if (board.viewOnly || !board.selection.length) return null
+  if (board.viewOnly || board.editingId && board.items.some(x=>x.id===board.editingId && 'text' in x) || board.tool==='arrow' || !board.selection.length) return null
   const selected = board.items.filter((item) => board.selection.includes(item.id))
   const primary = [...board.items].reverse().find((item) => board.selection.includes(item.id))
   if (!primary) return null
@@ -386,6 +383,7 @@ export function SelectionBar() {
       )}
       {uniform && !locked && primary.type === 'arrow' && (
         <>
+          <LineTools item={primary}/>
           <PenWidths active={nearestWidth(primary.strokeWidth)} color={primary.stroke} onPick={(strokeWidth) => board.styleSelection({ strokeWidth })} />
           <button
             type="button"
@@ -426,6 +424,7 @@ export function SelectionBar() {
           )}
         </>
       )}
+      <button className="text-button" title="复制为图片  Ctrl+Shift+C" onClick={()=>void board.copyImage()}>复制为图片</button>
       {many && !locked && <ObjectAlignBar count={selected.length} />}
       <span className="rule" />
       {many && (
@@ -942,6 +941,7 @@ export function Menu() {
         <button type="button" onClick={() => { board.copySelection(); close() }} disabled={!selected.length}>
           复制
         </button>
+        <button type="button" onClick={() => { void board.copyImage(); close() }} disabled={!selected.length}>复制为图片</button>
         <button type="button" onClick={() => { board.paste(); close() }}>
           粘贴
         </button>
@@ -1025,6 +1025,8 @@ const SHORTCUTS: [string, string][] = [
   ['分享', '复制本地链接'],
   ['Ctrl Shift S', '另存为'],
   ['Ctrl C / V', '复制、粘贴到指针'],
+  ['Ctrl Shift C', '复制选区为 PNG 图片'],
+  ['Ctrl B / I / U', '选中文字后加粗、斜体、下划线'],
   ['Ctrl D', '再制一份'],
   ['Alt 拖动', '拖出副本'],
   ['Ctrl G', '组合'],

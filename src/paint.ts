@@ -1,8 +1,11 @@
+import { endpoints, figurePath, padding } from './flow'
+import { materializeArrow } from './model'
+import { expand } from './rich'
 import { paperDots } from './color'
-import { arrowSegments, contrastInk, inkOn, resolveEnds, unionBounds } from './geometry'
+import { arrowSegments, connectionCenter, contrastInk, inkOn, resolveEnds, unionBounds } from './geometry'
 import { findMindNode, layoutMind, mindLabel, mindLinks } from './mind'
 import { tableCellFill } from './model'
-import type { AlignX, AlignY, Camera, Item, Point } from './types'
+import type { AlignX, AlignY, Camera, Item, Run } from './types'
 import { penLook } from './types'
 import { fontStack, GRID } from './types'
 
@@ -64,6 +67,7 @@ function fillTextBox(
   padTop: number,
   padBottom: number,
   lineRatio: number,
+  runs?:Run[],
 ) {
   ctx.save()
   ctx.beginPath()
@@ -76,6 +80,42 @@ function fillTextBox(
   const lines = wrap(ctx, text, Math.max(12, w - padX * 2))
   const sizeMatch = font.match(/(\d+(?:\.\d+)?)px/)
   const lineHeight = (sizeMatch ? Number(sizeMatch[1]) : 15) * lineRatio
+  if(runs?.length){
+    const styles=expand(text,runs)
+    const rows:{width:number,chars:{ch:string,index:number,width:number,font:string}[]}[]=[{width:0,chars:[]}]
+    let index=0
+    for(const ch of text){
+      const f=styles[index]
+      if(ch==='\n'){rows.push({width:0,chars:[]});index++;continue}
+      ctx.font=(f.italic?'italic ':'')+(f.bold?font.replace(/^\d+ /,'750 '):font)
+      const width=ctx.measureText(ch).width
+      let row=rows[rows.length-1]
+      if(row.width && row.width+width>w-2*padX+1){row={width:0,chars:[]};rows.push(row)}
+      row.chars.push({ch,index,width,font:ctx.font})
+      row.width+=width
+      index+=ch.length
+    }
+    const extra=Math.max(0,h-padTop-padBottom-rows.length*lineHeight)
+    let top=y+padTop+(alignY==='middle'?extra/2:alignY==='bottom'?extra:0)
+    ctx.textAlign='left'
+    ctx.textBaseline='middle'
+    for(const row of rows){
+      let left=alignX==='center'?x+(w-row.width)/2:alignX==='right'?x+w-padX-row.width:x+padX
+      for(const c of row.chars){
+        const f=styles[c.index]
+        ctx.font=c.font
+        if(f.highlight){ctx.fillStyle='#ffe782';ctx.fillRect(left,top,c.width,lineHeight)}
+        ctx.fillStyle=f.color||(f.link?'#2563bb':color)
+        ctx.fillText(c.ch,left,top+lineHeight*.5)
+        if(f.underline||f.link)ctx.fillRect(left,top+lineHeight*.87,c.width,Math.max(1,lineHeight/20))
+        if(f.strike)ctx.fillRect(left,top+lineHeight*.5,c.width,Math.max(1,lineHeight/20))
+        left+=c.width
+      }
+      top+=lineHeight
+    }
+    ctx.restore()
+    return
+  }
   const block = lines.length * lineHeight
   const innerH = Math.max(0, h - padTop - padBottom)
   let top = y + padTop
@@ -124,14 +164,16 @@ function drawItem(ctx: CanvasRenderingContext2D, item: Item, items: Item[], pape
     ctx.closePath()
     ctx.fill()
     if (item.text) {
-      fillTextBox(ctx, item.text, item.x, item.y, item.w, item.h, `500 ${item.fontSize}px ${fontStack(item.fontFamily)}`, '#221E1A', item.alignX, item.alignY, 18, 16, 18, 1.45)
+      fillTextBox(ctx, item.text, item.x, item.y, item.w, item.h, `500 ${item.fontSize}px ${fontStack(item.fontFamily)}`, '#221E1A', item.alignX, item.alignY, 18, 16, 18, 1.45, item.runs)
     }
     return
   }
   if (item.type === 'rect' || item.type === 'ellipse' || item.type === 'diamond') {
     ctx.save()
     ctx.beginPath()
-    if (item.type === 'rect') roundRect(ctx, item.x, item.y, item.w, item.h, 12)
+    const shape = new Path2D()
+    if (item.figure) shape.addPath(new Path2D(figurePath(item.figure,item.w,item.h)),new DOMMatrix().translate(item.x,item.y))
+    else if (item.type === 'rect') roundRect(ctx, item.x, item.y, item.w, item.h, 12)
     else if (item.type === 'ellipse') ctx.ellipse(item.x + item.w / 2, item.y + item.h / 2, item.w / 2, item.h / 2, 0, 0, Math.PI * 2)
     else {
       ctx.moveTo(item.x + item.w / 2, item.y)
@@ -142,14 +184,17 @@ function drawItem(ctx: CanvasRenderingContext2D, item: Item, items: Item[], pape
     }
     if (item.fill !== 'transparent') {
       ctx.fillStyle = item.fill
-      ctx.fill()
+      if(item.figure) ctx.fill(shape)
+      else ctx.fill()
     }
     ctx.shadowColor = 'transparent'
     ctx.lineWidth = 1.8
     ctx.strokeStyle = item.stroke
-    ctx.stroke()
+    if(item.figure) ctx.stroke(shape)
+    else ctx.stroke()
     ctx.restore()
     if (item.text) {
+      const [px,pt,pb]=padding(item)
       fillTextBox(
         ctx,
         item.text,
@@ -161,10 +206,10 @@ function drawItem(ctx: CanvasRenderingContext2D, item: Item, items: Item[], pape
         inkOn(item.fill, paper),
         item.alignX,
         item.alignY,
-        item.w * 0.12,
-        item.h * 0.18,
-        item.h * 0.18,
-        1.4,
+        item.w * px,
+        item.h * pt,
+        item.h * pb,
+        1.4, item.runs,
       )
     }
     return
@@ -187,7 +232,12 @@ function drawItem(ctx: CanvasRenderingContext2D, item: Item, items: Item[], pape
     ctx.letterSpacing = display ? `${-0.045 * item.fontSize}px` : '0px'
     const lineHeight = item.fontSize * (display ? 1.12 : 1.35)
     const lines = item.text.split('\n')
-    const block = lines.length * lineHeight
+    if(item.runs?.length){
+      fillTextBox(ctx,item.text,item.x,item.y,item.w,item.h,ctx.font,item.color,item.alignX,item.alignY,0,0,0,display?1.12:1.35,item.runs)
+      ctx.restore()
+      return
+    }
+    const block=lines.length*lineHeight
     let top = item.y
     if (item.alignY === 'middle') top += Math.max(0, (item.h - block) / 2)
     if (item.alignY === 'bottom') top += Math.max(0, item.h - block)
@@ -216,7 +266,7 @@ function drawItem(ctx: CanvasRenderingContext2D, item: Item, items: Item[], pape
   }
   if (item.type === 'arrow') {
     const { a, b } = resolveEnds(item, items)
-    const segments = arrowSegments(a, b)
+    const segments = arrowSegments(a, b, item.route)
     ctx.save()
     ctx.strokeStyle = item.stroke
     ctx.fillStyle = item.stroke
@@ -226,9 +276,25 @@ function drawItem(ctx: CanvasRenderingContext2D, item: Item, items: Item[], pape
     ctx.beginPath()
     ctx.moveTo(segments[0][0].x, segments[0][0].y)
     for (const [, p] of segments) ctx.lineTo(p.x, p.y)
+    if(item.dashed)ctx.setLineDash([8,6])
     ctx.stroke()
-    const last = segments[segments.length - 1]
-    drawHead(ctx, last[0], last[1], item.strokeWidth)
+    ctx.setLineDash([])
+    for(const {d,fill} of endpoints(segments,item,item.strokeWidth)){
+      if(!d)continue
+      const path=new Path2D(d)
+      if(fill)ctx.fill(path)
+      ctx.stroke(path)
+    }
+    if(item.label){
+      ctx.font='14px "Microsoft Yahei", sans-serif'
+      ctx.textAlign='center'
+      ctx.textBaseline='middle'
+      const {x,y}=connectionCenter(a,b,item.route)
+      ctx.strokeStyle=paper
+      ctx.lineWidth=5
+      ctx.strokeText(item.label,x,y)
+      ctx.fillText(item.label,x,y)
+    }
     ctx.restore()
     return
   }
@@ -380,17 +446,6 @@ function drawMind(ctx: CanvasRenderingContext2D, item: Extract<Item, { type: 'mi
   ctx.restore()
 }
 
-function drawHead(ctx: CanvasRenderingContext2D, from: Point, to: Point, width: number) {
-  const angle = Math.atan2(to.y - from.y, to.x - from.x)
-  const size = Math.max(8, width * 4.8)
-  ctx.beginPath()
-  ctx.moveTo(to.x, to.y)
-  ctx.lineTo(to.x - size * Math.cos(angle - 0.4), to.y - size * Math.sin(angle - 0.4))
-  ctx.lineTo(to.x - size * Math.cos(angle + 0.4), to.y - size * Math.sin(angle + 0.4))
-  ctx.closePath()
-  ctx.fill()
-}
-
 function paintBoard(ctx: CanvasRenderingContext2D, items: Item[], camera: Camera, width: number, height: number, background: string, name: string, stamp = true, dots = true) {
   ctx.fillStyle = background
   ctx.fillRect(0, 0, width, height)
@@ -516,6 +571,30 @@ export async function renderBoardThumb(items: Item[], background: string, dots =
     if (url.length <= 36_000) return url
   }
   return canvas.toDataURL('image/jpeg', 0.32)
+}
+
+export async function selectionImage(all:Item[],ids:string[],paper:string){
+  const items=all.filter(x=>ids.includes(x.id)).map(item=>{
+    if(item.type!=='arrow')return item
+    const arrow=materializeArrow(item,all)
+    delete arrow.from
+    delete arrow.to
+    return arrow
+  })
+  if(!items.length)throw new Error('请先选择对象')
+  const b=unionBounds(items)
+  const pad=32, w=b.w+pad*2,h=b.h+pad*2
+  const zoom=Math.min(2,8192/w,8192/h,Math.sqrt(24_000_000/(w*h)))
+  await Promise.all([Promise.race([document.fonts.ready,new Promise(resolve=>setTimeout(resolve,900))]),waitForMedia(items)])
+  const canvas=document.createElement('canvas')
+  canvas.width=Math.ceil(w*zoom)
+  canvas.height=Math.ceil(h*zoom)
+  const ctx=canvas.getContext('2d')
+  if(!ctx)throw new Error('图片太大')
+  paintBoard(ctx,items,{zoom,panX:(pad-b.x)*zoom,panY:(pad-b.y)*zoom},canvas.width,canvas.height,paper,'',false,false)
+  const png=await canvasBlob(canvas,'image/png')
+  if(!png) throw new Error('没有生成图片')
+  return png
 }
 
 export async function exportViewport(items: Item[], camera: Camera, width: number, height: number, name: string, background: string, dots = true) {
