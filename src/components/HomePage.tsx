@@ -27,10 +27,16 @@ export function HomePage({
 }) {
   const [query, setQuery] = useState('')
   const [shown, setShown] = useState(entries)
+  // Keep relative times current while the page stays open, without reloading thumbnails.
+  const [, setMinute] = useState(() => Math.floor(Date.now() / 60_000))
+  useEffect(() => {
+    const timer = window.setInterval(() => setMinute(Math.floor(Date.now() / 60_000)), 60_000)
+    return () => window.clearInterval(timer)
+  }, [])
   useEffect(() => {
     setShown(entries)
     let cancel = false
-    void fillLibraryThumbs(entries).then((next) => {
+    void fillLibraryThumbs(entries, () => cancel).then((next) => {
       if (!cancel) setShown(next)
     })
     return () => {
@@ -121,11 +127,12 @@ function LibrarySection({
         <div className="home-grid">
           {entries.map((entry) => (
             <article key={entry.id} className="home-card">
-              <button type="button" className="home-card-open" onClick={() => onOpen(entry)}>
+              <button type="button" className="home-card-open" title={entry.path ?? entry.name} onClick={() => onOpen(entry)}>
                 <span className="home-swatch" style={{ background: entry.background }}>
                   {entry.thumb ? <img src={entry.thumb} alt="" /> : null}
                 </span>
                 <strong>{entry.name}</strong>
+                {entry.path && <span dir="rtl" style={{ textAlign: 'left', minWidth: 0 }}>{entry.path}</span>}
                 {!hidePreview && <span>{entry.preview || `${entry.itemCount} 个对象`}</span>}
                 <em>{formatWhen(entry.updatedAt)}</em>
               </button>

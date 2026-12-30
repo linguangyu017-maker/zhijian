@@ -1,6 +1,7 @@
 import type { Item } from './types'
 import { boardBackground } from './types'
-import { forgetThumb, readThumb, writeThumb } from './thumb'
+import { boardNameFromPath } from './files'
+import { forgetThumb, readThumb, writeThumb, THUMB_PREFIX } from './thumb'
 
 export type LibraryEntry = {
   id: string
@@ -20,6 +21,25 @@ const LIBRARY_KEY = 'zhijian.library.v1'
 const STORE_PREFIX = 'zhijian.library.file.'
 const STORE_LIMIT = 8_000_000
 const RECENT_LIMIT = 30
+
+export function watchLibrary(refresh: () => void) {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === LIBRARY_KEY || event.key.startsWith(THUMB_PREFIX)) refresh()
+  }
+  const onVisible = () => {
+    if (!document.hidden) refresh()
+  }
+  window.addEventListener('storage', onStorage)
+  window.addEventListener('zhijian:library', refresh)
+  window.addEventListener('focus', refresh)
+  document.addEventListener('visibilitychange', onVisible)
+  return () => {
+    window.removeEventListener('storage', onStorage)
+    window.removeEventListener('zhijian:library', refresh)
+    window.removeEventListener('focus', refresh)
+    document.removeEventListener('visibilitychange', onVisible)
+  }
+}
 
 function readAll(): LibraryEntry[] {
   try {
@@ -55,7 +75,13 @@ function writeAll(entries: LibraryEntry[]) {
     itemCount: entry.itemCount,
     stored: entry.stored,
   }))
-  localStorage.setItem(LIBRARY_KEY, JSON.stringify(packed))
+  try {
+    localStorage.setItem(LIBRARY_KEY, JSON.stringify(packed))
+  } catch {
+    // Running out of space for a recent card must not block closing a saved file.
+    return
+  }
+  window.dispatchEvent(new Event('zhijian:library'))
 }
 
 function normalizeEntry(raw: unknown): LibraryEntry | null {
@@ -63,8 +89,9 @@ function normalizeEntry(raw: unknown): LibraryEntry | null {
   const item = raw as Record<string, unknown>
   if (typeof item.id !== 'string' || !item.id) return null
   return {
-    id: item.id.slice(0, 180),
-    name: typeof item.name === 'string' && item.name.trim() ? item.name.trim().slice(0, 40) : '未命名',
+    id: item.id,
+    name: typeof item.path === 'string' && item.path ? boardNameFromPath(item.path)
+      : typeof item.name === 'string' && item.name.trim() ? item.name.trim().slice(0, 40) : '未命名',
     path: typeof item.path === 'string' && item.path ? item.path : null,
     sessionId: typeof item.sessionId === 'string' && item.sessionId ? item.sessionId : null,
     updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : 0,
@@ -73,7 +100,7 @@ function normalizeEntry(raw: unknown): LibraryEntry | null {
     preview: typeof item.preview === 'string' ? item.preview.slice(0, 240) : '',
     itemCount: typeof item.itemCount === 'number' ? item.itemCount : 0,
     stored: item.stored === true,
-    thumb: readThumb(item.id.slice(0, 180)),
+    thumb: readThumb(item.id),
   }
 }
 
@@ -91,7 +118,10 @@ export function boardPreview(items: Item[]) {
     if (item.type === 'sticky' || item.type === 'text' || item.type === 'rect' || item.type === 'ellipse' || item.type === 'diamond') push(item.text)
     else if (item.type === 'frame') push(item.title)
     else if (item.type === 'notion') push(`${item.title} ${item.excerpt}`)
-    else if (item.type === 'table') item.cells.forEach(push)
+    else if (item.type === 'table') item.cells.forEach((text, index) => {
+      push(text)
+      push(item.cellMedia[index]?.name ?? '')
+    })
     else if (item.type === 'mind') {
       const walk = (node: { text: string; children: { text: string; children: unknown[] }[] }) => {
         push(node.text)
@@ -109,7 +139,18 @@ export function normalizeLibraryPath(path: string) {
 }
 
 export function libraryPathId(path: string) {
-  return `path:${normalizeLibraryPath(path)}`.slice(0, 180)
+  return `path:${normalizeLibraryPath(path)}`
+}
+
+// Older builds reused one window's session for several different disk files.
+// Never pick a file from a session ID, or reuse a shared cache for a new file.
+export function sessionForFile(path: string) {
+  const entries = readAll()
+  const entry = entries.find(item => item.id === libraryPathId(path))
+  if (entry?.sessionId && !entries.some(other => other !== entry && other.sessionId === entry.sessionId)) {
+    return entry.sessionId
+  }
+  return crypto.randomUUID().replace(/-/g, '').slice(0, 16)
 }
 
 function entryId(path: string | null, sessionId: string | null) {
@@ -120,12 +161,6 @@ function entryId(path: string | null, sessionId: string | null) {
 
 function sameDiskFile(a: LibraryEntry, b: LibraryEntry) {
   return !!a.path && !!b.path && normalizeLibraryPath(a.path) === normalizeLibraryPath(b.path)
-}
-
-function sameSavedBoard(pathless: LibraryEntry, filed: LibraryEntry) {
-  if (pathless.path || !filed.path) return false
-  if (pathless.sessionId && filed.sessionId && pathless.sessionId === filed.sessionId) return true
-  return pathless.name === filed.name && pathless.preview === filed.preview && pathless.itemCount === filed.itemCount
 }
 
 function moveEntryStorage(fromId: string, toId: string) {
@@ -166,13 +201,13 @@ function collapseLibrary(entries: LibraryEntry[]) {
   const next: LibraryEntry[] = []
   let changed = false
   for (const raw of entries) {
-    const id = entryId(raw.path, raw.sessionId)
+    const id = raw.path || raw.sessionId ? entryId(raw.path, raw.sessionId) : raw.id
     const entry = raw.id === id ? raw : { ...raw, id, thumb: raw.thumb || readThumb(id) || readThumb(raw.id) }
     if (entry.id !== raw.id) {
       moveEntryStorage(raw.id, entry.id)
       changed = true
     }
-    const index = next.findIndex((item) => item.id === entry.id || sameDiskFile(item, entry) || sameSavedBoard(item, entry) || sameSavedBoard(entry, item))
+    const index = next.findIndex((item) => item.id === entry.id || sameDiskFile(item, entry))
     if (index < 0) {
       next.push(entry)
       continue
@@ -208,7 +243,7 @@ export function rememberBoard(input: {
   }
   const next: LibraryEntry = {
     id,
-    name: input.name.trim().slice(0, 40) || '未命名',
+    name: input.path ? boardNameFromPath(input.path) : input.name.trim().slice(0, 40) || '未命名',
     path: input.path,
     sessionId: input.sessionId,
     updatedAt: Date.now(),
@@ -224,7 +259,6 @@ export function rememberBoard(input: {
     if (entry.id === id || entry.id === previous?.id) return false
     if (input.path && sameDiskFile(entry, next)) return false
     if (input.path && input.sessionId && entry.sessionId === input.sessionId && !entry.path) return false
-    if (input.path && sameSavedBoard(entry, next)) return false
     return true
   })
   const favorites = rest.filter((entry) => entry.favorite)

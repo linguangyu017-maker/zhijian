@@ -1,4 +1,5 @@
 import { endpoints, figurePath, padding } from './flow'
+import { tableLayout } from './tableLayout'
 import { materializeArrow } from './model'
 import { expand } from './rich'
 import { paperDots } from './color'
@@ -352,21 +353,20 @@ function drawItem(ctx: CanvasRenderingContext2D, item: Item, items: Item[], pape
 
 function drawTable(ctx: CanvasRenderingContext2D, item: Extract<Item, { type: 'table' }>, paper: string) {
   const ink = inkOn(item.fill, paper)
-  const cw = item.w / item.cols
-  const ch = item.h / item.rows
+  const layout = tableLayout(item)
   ctx.save()
   if (item.fill !== 'transparent') {
     ctx.fillStyle = item.fill
     ctx.fillRect(item.x, item.y, item.w, item.h)
   }
   ctx.fillStyle = ink === '#221E1A' ? 'rgba(34,30,26,0.07)' : 'rgba(251,248,243,0.14)'
-  ctx.fillRect(item.x, item.y, item.w, ch)
+  ctx.fillRect(item.x, item.y, item.w, layout.heights[0])
   for (let row = 0; row < item.rows; row++) {
     for (let col = 0; col < item.cols; col++) {
       const custom = tableCellFill(item, row * item.cols + col)
       if (!custom) continue
       ctx.fillStyle = custom
-      ctx.fillRect(item.x + col * cw, item.y + row * ch, cw, ch)
+      ctx.fillRect(item.x + layout.x[col], item.y + layout.y[row], layout.widths[col], layout.heights[row])
     }
   }
   ctx.strokeStyle = item.stroke
@@ -374,25 +374,59 @@ function drawTable(ctx: CanvasRenderingContext2D, item: Extract<Item, { type: 't
   ctx.strokeRect(item.x, item.y, item.w, item.h)
   ctx.beginPath()
   for (let col = 1; col < item.cols; col++) {
-    ctx.moveTo(item.x + col * cw, item.y)
-    ctx.lineTo(item.x + col * cw, item.y + item.h)
+    ctx.moveTo(item.x + layout.x[col], item.y)
+    ctx.lineTo(item.x + layout.x[col], item.y + item.h)
   }
   for (let row = 1; row < item.rows; row++) {
-    ctx.moveTo(item.x, item.y + row * ch)
-    ctx.lineTo(item.x + item.w, item.y + row * ch)
+    ctx.moveTo(item.x, item.y + layout.y[row])
+    ctx.lineTo(item.x + item.w, item.y + layout.y[row])
   }
   ctx.stroke()
   ctx.restore()
   for (let row = 0; row < item.rows; row++) {
     for (let col = 0; col < item.cols; col++) {
-      const text = item.cells[row * item.cols + col]
+      const index = row * item.cols + col
+      const text = item.cells[index]
+      const media = item.cellMedia[index]
+      const cw = layout.widths[col]
+      const ch = layout.heights[row]
+      const x = item.x + layout.x[col]
+      const y = item.y + layout.y[row]
+      const inset = media && text ? cw * 0.45 : 0
+      if (media) {
+        const img = cachedImage(media.type === 'video' ? media.poster : media.src)
+        const width = inset || cw
+        const cx = x + width / 2
+        const cy = y + ch / 2
+        if (img.complete && img.naturalWidth && img.naturalHeight && width > 6 && ch > 6) {
+          const scale = Math.min((width - 6) / img.naturalWidth, (ch - 6) / img.naturalHeight)
+          const w = img.naturalWidth * scale
+          const h = img.naturalHeight * scale
+          ctx.drawImage(img, cx - w / 2, cy - h / 2, w, h)
+          if (media.type === 'video') {
+            const r = Math.min(12, width / 3, ch / 3)
+            ctx.save()
+            ctx.fillStyle = 'rgba(33,28,23,.74)'
+            ctx.beginPath()
+            ctx.arc(cx, cy, r, 0, 2 * Math.PI)
+            ctx.fill()
+            ctx.fillStyle = '#fff'
+            ctx.beginPath()
+            ctx.moveTo(cx - r * .3, cy - r * .45)
+            ctx.lineTo(cx + r * .46, cy)
+            ctx.lineTo(cx - r * .3, cy + r * .45)
+            ctx.fill()
+            ctx.restore()
+          }
+        }
+      }
       if (!text) continue
       fillTextBox(
         ctx,
         text,
-        item.x + col * cw,
-        item.y + row * ch,
-        cw,
+        x + inset,
+        y,
+        cw - inset,
         ch,
         `${row === 0 ? 650 : 500} ${item.fontSize}px ${fontStack(item.fontFamily)}`,
         inkOn(tableCellFill(item, row * item.cols + col) || item.fill, paper),
@@ -402,6 +436,7 @@ function drawTable(ctx: CanvasRenderingContext2D, item: Extract<Item, { type: 't
         4,
         4,
         1.35,
+        item.cellMarks?.[index] ? [{ start: 0, end: text.length, format: item.cellMarks[index] }] : undefined,
       )
     }
   }
@@ -436,12 +471,18 @@ function drawMind(ctx: CanvasRenderingContext2D, item: Extract<Item, { type: 'mi
       ctx.strokeStyle = item.stroke
       ctx.stroke()
     }
-    const label = mindLabel(findMindNode(item.root, box.id)?.text ?? '', box.depth)
+    const node = findMindNode(item.root, box.id)
+    const label = mindLabel(node?.text ?? '', box.depth)
+    const marks = node?.marks
     ctx.fillStyle = root ? ink : '#221E1A'
-    ctx.font = `${root ? 650 : 500} ${item.fontSize}px ${fontStack(item.fontFamily)}`
+    ctx.font = `${marks?.italic ? 'italic ' : ''}${marks?.bold ? 750 : root ? 650 : 500} ${item.fontSize}px ${fontStack(item.fontFamily)}`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     ctx.fillText(label, box.x + box.w / 2, box.y + box.h / 2)
+    if (marks?.underline) {
+      const width = ctx.measureText(label).width
+      ctx.fillRect(box.x + (box.w - width) / 2, box.y + box.h / 2 + item.fontSize * .52, width, Math.max(1, item.fontSize / 16))
+    }
   }
   ctx.restore()
 }
@@ -505,6 +546,7 @@ function loadPicture(src: string) {
 
 async function waitForMedia(items: Item[]) {
   const sources = items.flatMap((item) => {
+    if (item.type === 'table') return item.cellMedia.flatMap(media => media ? [media.type === 'video' ? media.poster : media.src] : [])
     if (item.type === 'image') return [item.src]
     if (item.type === 'video') return [item.poster]
     return []
@@ -573,6 +615,25 @@ export async function renderBoardThumb(items: Item[], background: string, dots =
   return canvas.toDataURL('image/jpeg', 0.32)
 }
 
+async function singleImagePng(src: string): Promise<Blob> {
+  // Reuse the stored PNG directly. Other formats need PNG encoding for ClipboardItem.
+  if (/^data:image\/png[;,]/i.test(src)) {
+    const blob = await (await fetch(src)).blob()
+    return blob.slice(0, blob.size, 'image/png')
+  }
+  const image = cachedImage(src)
+  await image.decode()
+  const canvas = document.createElement('canvas')
+  canvas.width = image.naturalWidth
+  canvas.height = image.naturalHeight
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('图片太大')
+  ctx.drawImage(image, 0, 0)
+  const png = await canvasBlob(canvas, 'image/png')
+  if (!png) throw new Error('没有生成图片')
+  return png
+}
+
 export async function selectionImage(all:Item[],ids:string[],paper:string){
   const items=all.filter(x=>ids.includes(x.id)).map(item=>{
     if(item.type!=='arrow')return item
@@ -582,6 +643,7 @@ export async function selectionImage(all:Item[],ids:string[],paper:string){
     return arrow
   })
   if(!items.length)throw new Error('请先选择对象')
+  if (items.length === 1 && items[0].type === 'image') return singleImagePng(items[0].src)
   const b=unionBounds(items)
   const pad=32, w=b.w+pad*2,h=b.h+pad*2
   const zoom=Math.min(2,8192/w,8192/h,Math.sqrt(24_000_000/(w*h)))
@@ -598,6 +660,7 @@ export async function selectionImage(all:Item[],ids:string[],paper:string){
 }
 
 export async function exportViewport(items: Item[], camera: Camera, width: number, height: number, name: string, background: string, dots = true) {
+  await waitForMedia(items)
   await document.fonts.load('500 16px "Noto Sans SC"').catch(() => undefined)
   const canvas = document.createElement('canvas')
   const dpr = Math.min(2, window.devicePixelRatio || 1)

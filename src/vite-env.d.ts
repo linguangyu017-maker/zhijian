@@ -3,7 +3,7 @@
 interface ZhijianFiles {
   pickSave: (name: string) => Promise<string | null>
   pickOpen: () => Promise<{ path: string; text: string } | null>
-  readPath: (filePath: string) => Promise<{ path: string; text: string }>
+  readPath: (filePath: string, previewOnly?: boolean) => Promise<{ path: string; text: string }>
   pathForFile: (file: File) => string
   write: (path: string, text: string) => Promise<void>
   newWindow: () => Promise<boolean>

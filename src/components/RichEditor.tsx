@@ -2,7 +2,8 @@ import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { useBoard } from '../context'
 import { writeEditable } from '../model'
-import { expand, pack, rebase, validLink } from '../rich'
+import { expand, markButtons, markShortcut, pack, rebase, setMark, validLink } from '../rich'
+import { MarkButtons } from './TextMarks'
 import type { Format, ShapeItem, StickyItem, TextItem } from '../types'
 
 type Block = TextItem | ShapeItem | StickyItem
@@ -66,7 +67,7 @@ function render(el: HTMLDivElement, item: Block, start: number, end: number) {
   }
   window.getSelection()?.setBaseAndExtent(...pos(start), ...pos(end))
 }
-function offsets(el: HTMLDivElement) {
+function offsets(el: HTMLDivElement): [number, number] {
   const sel = window.getSelection()
   if (!sel?.rangeCount || !el.contains(sel.anchorNode)) return [0, 0]
   const r = sel.getRangeAt(0),
@@ -76,9 +77,6 @@ function offsets(el: HTMLDivElement) {
   return [prefix.toString().length, prefix.toString().length + r.toString().length]
 }
 const buttons = [
-  ['bold', 'B', '加粗'],
-  ['italic', 'I', '斜体'],
-  ['underline', 'U', '下划线'],
   ['strike', 'S', '删除线'],
   ['highlight', '高亮', '高亮'],
 ] as const
@@ -86,24 +84,34 @@ export function RichEditor({ item, style }: { item: Block; style: CSSProperties 
   const board = useBoard(),
     ref = useRef<HTMLDivElement>(null)
   const saved = useRef([0, 0])
+  const typing = useRef<Format | undefined>(item.emptyMarks)
+  const composing = useRef(false)
   const [link, setLink] = useState<string | null>(null)
-  const [active, setActive] = useState<Format>({})
+  const [active, setActive] = useState<Format>(item.emptyMarks ?? {})
   useLayoutEffect(() => {
     const el = ref.current!
     board.beginEdit()
     el.focus()
     render(el, item, board.freshEdit.current === item.id ? 0 : item.text.length, item.text.length)
     function track() {
-      if (!el.contains(window.getSelection()?.anchorNode ?? null)) return
-      const [start, end] = (saved.current = offsets(el))
+      if (composing.current || !el.contains(window.getSelection()?.anchorNode ?? null)) return
+      const [start, end] = offsets(el)
+      if (start !== end || start !== saved.current[0]) typing.current = undefined
+      saved.current = [start, end]
       const now = board.itemsRef.current.find((x) => x.id === item.id)
-      if (now && 'runs' in now) setActive(now.runs?.find((r) => r.start <= start && r.end >= end)?.format ?? {})
+      if (!now || !('text' in now)) return
+      const format = { ...now.runs?.find(r => r.start <= start && r.end >= end)?.format }
+      if (start !== end) {
+        const styles = expand(now.text, now.runs).slice(start, end)
+        for (const [key] of markButtons) format[key] = styles.every(f => f[key])
+      }
+      setActive(typing.current ?? format)
     }
     document.addEventListener('selectionchange', track)
     return () => document.removeEventListener('selectionchange', track)
   }, [])
   const update = (text: string, runs: Block['runs']) => {
-    const next = writeEditable({ ...item, runs }, text) as Block
+    const next = writeEditable({ ...item, runs, emptyMarks: undefined }, text) as Block
     board.preview(board.itemsRef.current.map((x) => (x.id === item.id ? next : x)))
     return next
   }
@@ -111,10 +119,18 @@ export function RichEditor({ item, style }: { item: Block; style: CSSProperties 
     const el = ref.current!
     const [start, end] = document.activeElement === el ? offsets(el) : saved.current
     if (start === end) {
+      if (key === 'bold' || key === 'italic' || key === 'underline') {
+        typing.current = setMark(active, key, !active[key])
+        saved.current = [start, end]
+        setActive(typing.current)
+        el.focus()
+        return
+      }
       board.toast('请先选中要设置格式的文字')
       el.focus()
       return
     }
+    typing.current = undefined
     const styles = expand(item.text, item.runs)
     const enabled = key !== 'clear' && styles.slice(start, end).every((s) => s[key])
     for (let i = start; i < end; i++) {
@@ -166,11 +182,21 @@ export function RichEditor({ item, style }: { item: Block; style: CSSProperties 
             const el = e.currentTarget,
               text = el.innerText.slice(0, 4000)
             const [, end] = offsets(el)
-            const next = update(text, rebase(item.text, text, item.runs, end))
-            if (!(e.nativeEvent as InputEvent).isComposing && (el.innerText.length > 4000 || el.querySelector('br,div'))) {
+            const next = update(text, rebase(item.text, text, item.runs, end, typing.current))
+            if (!(e.nativeEvent as InputEvent).isComposing && (typing.current || el.innerText.length > 4000 || el.querySelector('br,div'))) {
               const cursor = Math.min(text.length, end + Math.max(0, text.length - (el.textContent?.length ?? 0)))
+              typing.current = undefined
               render(el, next, cursor, cursor)
             }
+          }}
+          onCompositionStart={() => { composing.current = true }}
+          onCompositionEnd={e => {
+            composing.current = false
+            const el = e.currentTarget
+            const current = board.itemsRef.current.find(x => x.id === item.id)
+            if (!current || !('text' in current) || (!typing.current && !current.runs)) return
+            typing.current = undefined
+            render(el, current, ...offsets(el))
           }}
           onKeyDown={(e) => {
             e.stopPropagation()
@@ -181,10 +207,10 @@ export function RichEditor({ item, style }: { item: Block; style: CSSProperties 
               e.currentTarget.blur()
             }
             if (mod) {
-              const btn = buttons.slice(0, 3).find((b) => b[1].toLowerCase() === e.key.toLowerCase())
-              if (btn) {
+              const mark = markShortcut(e)
+              if (mark) {
                 e.preventDefault()
-                apply(btn[0])
+                apply(mark)
               }
               if (e.key.toLowerCase() === 's') {
                 e.preventDefault()
@@ -205,6 +231,7 @@ export function RichEditor({ item, style }: { item: Block; style: CSSProperties 
         >
           {link === null ? (
             <>
+              <MarkButtons pressed={key => !!active[key]} toggle={apply} />
               {buttons.map(([key, text, label]) => (
                 <button
                   key={key}

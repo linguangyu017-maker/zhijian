@@ -56,11 +56,11 @@ ipcMain.handle('file:pick-open', async (event) => {
   return { path: filePath, text }
 })
 
-ipcMain.handle('file:read', async (_event, filePath) => {
+ipcMain.handle('file:read', async (_event, filePath, previewOnly = false) => {
   if (typeof filePath !== 'string' || !filePath) throw new Error('没有这个文件')
   const text = await fs.readFile(filePath, 'utf8')
   if (text.length > 40_000_000) throw new Error('这个文件太大了')
-  allowedFiles.add(filePath)
+  if (!previewOnly) allowedFiles.add(filePath)
   return { path: filePath, text }
 })
 

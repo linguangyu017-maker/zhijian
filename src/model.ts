@@ -5,7 +5,10 @@ import { BOX_FONT, DEFAULT_PREFS, boardBackground, fontIdOf, fontStack, penStyle
 
 import { figures } from './types'
 import { known, lineOptions, padding } from './flow'
-import { cleanRuns } from './rich'
+import { cleanRuns, readMarks } from './rich'
+import { cellIndex, readCellMedia } from './cellMedia'
+import type { TableCell } from './types'
+import { MIN_TRACK, readSizes, tableLayout, withTableSizes, type TableAxis } from './tableLayout'
 const TYPES = new Set(['sticky', 'text', 'rect', 'ellipse', 'diamond', 'frame', 'table', 'mind', 'path', 'arrow', 'image', 'video', 'notion'])
 
 export const TABLE_MAX_ROWS = 16
@@ -82,14 +85,15 @@ function readItem(raw: unknown): Item | null {
     z: num(r.z, 1),
   }
   const runs = cleanRuns(r.runs, str(r.text).length)
+  const emptyMarks = r.text ? undefined : readMarks(r.emptyMarks)
   switch (r.type) {
     case 'sticky':
-      return { ...box, type: 'sticky', text: str(r.text), runs, color: str(r.color, DEFAULT_PREFS.sticky), fontSize: num(r.fontSize, BOX_FONT), ...alignOf(r), ...spin(r) }
+      return { ...box, type: 'sticky', text: str(r.text), runs, emptyMarks, color: str(r.color, DEFAULT_PREFS.sticky), fontSize: num(r.fontSize, BOX_FONT), ...alignOf(r), ...spin(r) }
     case 'text':
       return fitTextItem({
         ...box,
         type: 'text',
-        text: str(r.text), runs,
+        text: str(r.text), runs, emptyMarks,
         color: str(r.color, DEFAULT_PREFS.textColor),
         fontSize: num(r.fontSize, 20),
         ...alignOf(r),
@@ -102,7 +106,7 @@ function readItem(raw: unknown): Item | null {
         ...box,
         type: r.type,
         figure: r.type === 'rect' ? known(figures,r.figure) : undefined,
-        text: str(r.text), runs,
+        text: str(r.text), runs, emptyMarks,
         fill: str(r.fill, '#FFFFFF'),
         stroke: str(r.stroke, '#221E1A'),
         fontSize: num(r.fontSize, BOX_FONT),
@@ -191,13 +195,19 @@ function normalizeTable(box: { id: string; x: number; y: number; w: number; h: n
   const cells = Array.from({ length: rows * cols }, (_, index) => str(source[index]).slice(0, 2000))
   const fills = Array.isArray(raw.cellFills) ? raw.cellFills : []
   const cellFills = Array.from({ length: rows * cols }, (_, index) => str(fills[index]).slice(0, 32))
+  const media = Array.isArray(raw.cellMedia) ? raw.cellMedia : []
+  const marks = Array.isArray(raw.cellMarks) ? raw.cellMarks : []
   return {
     ...box,
     type: 'table',
     rows,
     cols,
+    colWidths: readSizes(raw.colWidths, cols),
+    rowHeights: readSizes(raw.rowHeights, rows),
     cells,
     cellFills,
+    cellMarks: marks.length ? cells.map((_, i) => readMarks(marks[i]) ?? null) : undefined,
+    cellMedia: cells.map((_, index) => readCellMedia(media[index])),
     fill: str(raw.fill, '#FBF8F3'),
     stroke: str(raw.stroke, '#221E1A'),
     fontSize: num(raw.fontSize, BOX_FONT),
@@ -288,7 +298,7 @@ export function fitTextItem<T extends TextItem>(item: T): T {
   }
   let widest = item.fontSize
   if (textMeasure) {
-    textMeasure.font = `${item.runs?.some(r=>r.format.bold) ? 750 : weight} ${item.fontSize}px ${fontStack(item.fontFamily)}`
+    textMeasure.font = measuredFont(item, item.fontSize, weight)
     for (const line of lines) {
       const content = line || ' '
       const gaps = Math.max(0, [...content].length - 1)
@@ -313,11 +323,17 @@ export function shapeFontCap(item: ShapeItem) {
   return Math.min(72, Math.max(10, Math.round(Math.min(inner.w, inner.h) * 0.34)))
 }
 
+function measuredFont(item: ShapeItem | TextItem, size: number, weight: number) {
+  const italic = item.runs?.some(r => r.format.italic) ? 'italic ' : ''
+  const bold = item.runs?.some(r => r.format.bold)
+  return `${italic}${bold ? 750 : weight} ${size}px ${fontStack(item.fontFamily)}`
+}
+
 function shapeTextFits(text: string, fontSize: number, maxW: number, maxH: number, font: string) {
   if (!textMeasure && typeof document !== 'undefined') {
     textMeasure = document.createElement('canvas').getContext('2d')
   }
-  if (textMeasure) textMeasure.font = `500 ${fontSize}px ${font}`
+  if (textMeasure) textMeasure.font = font
   const lines: string[] = []
   for (const para of text.split('\n')) {
     let line = ''
@@ -334,7 +350,6 @@ function shapeTextFits(text: string, fontSize: number, maxW: number, maxH: numbe
   }
   let widest = 0
   if (textMeasure) {
-    textMeasure.font = `500 ${fontSize}px ${font}`
     for (const line of lines) widest = Math.max(widest, textMeasure.measureText(line || ' ').width)
   } else {
     for (const line of lines) widest = Math.max(widest, [...(line || ' ')].length * fontSize)
@@ -348,7 +363,7 @@ export function fitShapeFont<T extends ShapeItem>(item: T): T {
   let size = cap
   const text = item.text.trim() ? item.text : ''
   if (text) {
-    while (size > 8 && !shapeTextFits(text, size, inner.w, inner.h, fontStack(item.fontFamily))) size -= 1
+    while (size > 8 && !shapeTextFits(text, size, inner.w, inner.h, measuredFont(item, size, 500))) size -= 1
   }
   if (item.fontSize === size && item.fontCap === cap) return item
   return { ...item, fontSize: size, fontCap: cap }
@@ -595,6 +610,7 @@ export function createItem(tool: Tool, at: Point, id: string, z: number, prefs: 
       cols: TABLE_COLS,
       cells: Array<string>(TABLE_ROWS * TABLE_COLS).fill(''),
       cellFills: Array<string>(TABLE_ROWS * TABLE_COLS).fill(''),
+      cellMedia: Array(TABLE_ROWS * TABLE_COLS).fill(null),
       fill: prefs.fill === 'transparent' ? '#FBF8F3' : prefs.fill,
       stroke: prefs.stroke,
       fontSize: prefs.boxFontSize,
@@ -878,7 +894,9 @@ function resizeImage<T extends ImageItem | VideoItem>(item: T, handle: Handle, d
 }
 
 function resizeRect(item: Item, handle: Handle, dx: number, dy: number) {
-  const limits = minSize(item.type)
+  const limits = item.type === 'table'
+    ? { minW: Math.min(item.w, MIN_TRACK.col * item.cols), minH: Math.min(item.h, MIN_TRACK.row * item.rows) }
+    : minSize(item.type)
   let { x, y, w, h } = item
   if (handle.includes('e')) w += dx
   if (handle.includes('s')) h += dy
@@ -1047,8 +1065,12 @@ export function writeTableCell(item: Extract<Item, { type: 'table' }>, row: numb
 }
 
 export function paintTableCell(item: Extract<Item, { type: 'table' }>, row: number, col: number, color: string) {
+  return paintTableCells(item, [{ row, col }], color)
+}
+
+export function paintTableCells(item: Table, cells: TableCell[], color: string) {
   const cellFills = item.cellFills.slice()
-  cellFills[row * item.cols + col] = color === 'transparent' ? '' : color
+  for (const { row, col } of cells) cellFills[row * item.cols + col] = color === 'transparent' ? '' : color
   return { ...item, cellFills }
 }
 
@@ -1056,30 +1078,50 @@ export function tableCellFill(item: Extract<Item, { type: 'table' }>, index: num
   return item.cellFills[index] || ''
 }
 
-export function resizeTable(item: Extract<Item, { type: 'table' }>, nextRows: number, nextCols: number) {
+type Table = Extract<Item, { type: 'table' }>
+
+export function insertTableTrack(item: Table, axis: TableAxis, index: number) {
+  const count = axis === 'col' ? item.cols : item.rows
+  if (index < 0 || index > count || !Number.isInteger(index)) return item
+  return axis === 'col'
+    ? resizeTable(item, item.rows, item.cols + 1, index)
+    : resizeTable(item, item.rows + 1, item.cols, index)
+}
+
+export function resizeTable(item: Table, nextRows: number, nextCols: number, insertAt?: number) {
   const rows = Math.min(TABLE_MAX_ROWS, Math.max(1, Math.round(nextRows)))
   const cols = Math.min(TABLE_MAX_COLS, Math.max(1, Math.round(nextCols)))
   if (rows === item.rows && cols === item.cols) return item
-  const cells = Array.from({ length: rows * cols }, (_, index) => {
-    const row = Math.floor(index / cols)
-    const col = index % cols
-    return row < item.rows && col < item.cols ? item.cells[row * item.cols + col] ?? '' : ''
-  })
-  const cellFills = Array.from({ length: rows * cols }, (_, index) => {
-    const row = Math.floor(index / cols)
-    const col = index % cols
-    return row < item.rows && col < item.cols ? item.cellFills[row * item.cols + col] ?? '' : ''
-  })
-  const limits = minSize('table')
-  return {
-    ...item,
-    rows,
-    cols,
-    cells,
-    cellFills,
-    w: Math.min(8000, Math.max(limits.minW, item.w * (cols / item.cols))),
-    h: Math.min(8000, Math.max(limits.minH, item.h * (rows / item.rows))),
+  function sourceIndices(before: number, after: number) {
+    const indices = Array.from({ length: Math.min(before, after) }, (_, i) => i)
+    if (after > before) indices.splice(insertAt ?? before, 0, ...Array<number>(after - before).fill(-1))
+    return indices
   }
+  return remapTable(item, sourceIndices(item.rows, rows), sourceIndices(item.cols, cols))
+}
+
+export function copyTableCells(item: Table, cells: TableCell[]) {
+  function span(values: number[]) {
+    const first = Math.min(...values)
+    return Array.from({ length: Math.max(...values) - first + 1 }, (_, i) => first + i)
+  }
+  const selected = new Set(cells.map(cell => cellIndex(item, cell)))
+  return remapTable(item, span(cells.map(c => c.row)), span(cells.map(c => c.col)), selected)
+}
+
+function remapTable(item: Table, rowMap: number[], colMap: number[], selected?: Set<number>) {
+  const indices = rowMap.flatMap(row => colMap.map(col => {
+    const index = cellIndex(item, { row, col })
+    return selected && !selected.has(index) ? -1 : index
+  }))
+  const { widths, heights } = tableLayout(item)
+  return withTableSizes({
+    ...item, rows: rowMap.length, cols: colMap.length,
+    cells: indices.map(i => item.cells[i] ?? ''),
+    cellFills: indices.map(i => item.cellFills[i] ?? ''),
+    cellMarks: item.cellMarks && indices.map(i => item.cellMarks?.[i] ?? null),
+    cellMedia: indices.map(i => item.cellMedia[i] ?? null),
+  }, colMap.map(i => widths[i] ?? item.w / item.cols), rowMap.map(i => heights[i] ?? item.h / item.rows))
 }
 
 export function editableField(item: Item): 'text' | 'title' | null {
@@ -1133,7 +1175,7 @@ export function cloneItems(list: Item[], dx: number, dy: number, zStart: number,
       const to = remapEnd(item.to, idMap)
       return { ...moved, from, to }
     }
-    if (moved.type === 'table') return { ...moved, cells: [...moved.cells], cellFills: [...moved.cellFills] }
+    if (moved.type === 'table') return { ...moved, cells: [...moved.cells], cellFills: [...moved.cellFills], cellMedia: [...moved.cellMedia] }
     if (moved.type === 'mind') return { ...moved, root: cloneData(moved.root) }
     return moved
   })

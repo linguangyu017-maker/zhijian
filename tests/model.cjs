@@ -3,7 +3,7 @@ const { buildSync } = require('esbuild')
 const vm = require('node:vm')
 const output = buildSync({
   stdin: {
-    contents: ['model', 'types', 'flow', 'geometry', 'rich'].map((m) => 'export * from "./src/' + m + '"').join('\n'),
+    contents: ['model', 'types', 'flow', 'geometry', 'rich', 'cellMedia', 'tableLayout', 'cellSelection'].map((m) => 'export * from "./src/' + m + '"').join('\n'),
     resolveDir: process.cwd(),
   },
   bundle: true,
@@ -62,4 +62,72 @@ for (const type of ['sticky', 'text', 'rect', 'diamond', 'ellipse']) {
 }
 assert.equal(api.rebase('一二三四', '零一二三四', runs)[0].start, 2)
 assert.equal(api.validLink('file:///test'), undefined)
-console.log('Passed legacy, shapes, connectors, styled text and file round trips')
+const table = api.createItem('table', { x: 0, y: 0 }, 't', 1, api.DEFAULT_PREFS)
+const [legacy] = roundtrip([{ ...table, cellMedia: undefined }])
+assert.ok(legacy.cellMedia.every(m => m === null))
+const image = {type:'image', src:'data:image/png;base64,AA==', name:'one'}
+const video = {type:'video', src:'data:video/webm;base64,Ag==', poster:image.src, name:'two'}
+const cell = {row:1,col:1}
+const captioned = api.writeTableCell(legacy,1,1,'caption')
+const filled = api.fillCells(captioned,cell,[image]).table
+const batch = api.fillCells(filled,cell,[video,image])
+assert.equal(batch.count,2)
+assert.deepEqual(batch.table.cellMedia.slice(table.cols+1,table.cols+4),[image,video,image])
+assert.equal(api.readCellMedia({...image,src:'https://example.com/img'}),null)
+const [resized] = roundtrip([api.resizeTable(batch.table,5,6)])
+assert.equal(resized.cells[7],'caption')
+assert.deepEqual(resized.cellMedia.slice(7,9),[image,video])
+assert.deepEqual(api.resizeTable(resized,1,1).cellMedia,[null])
+assert.equal(api.fillCells(filled,cell,[video]).table.cellMedia[table.cols+1].type,'video')
+assert.equal(filled.cellMedia[table.cols+1].type,'image')
+const colored = api.paintTableCell(batch.table,1,1,'#eeeeee')
+const originalFormat = { bold:true, color:'#ff1122', link:'https://example.com/', underline:true }
+assert.deepEqual(api.setMark(originalFormat,'bold',false),{color:'#ff1122',link:'https://example.com/',underline:true})
+assert.equal(originalFormat.bold,true)
+const mindWithMarks = api.createItem('mind',{x:0,y:0},'mind-styles',2,api.DEFAULT_PREFS)
+mindWithMarks.root.marks = {bold:true,italic:true,underline:true}
+assert.deepEqual(roundtrip([mindWithMarks])[0].root.marks,mindWithMarks.root.marks)
+const wider = api.resizeTrack(colored,{axis:'col',index:0},90)
+const taller = api.resizeTrack(wider,{axis:'row',index:1},30)
+const [inserted] = roundtrip([api.insertTableTrack(api.insertTableTrack(taller,'row',1),'col',1)])
+assert.deepEqual(api.tableLayout(inserted).widths,[230,170,140,140])
+assert.deepEqual(api.tableLayout(inserted).heights,[56,66,86,56])
+assert.equal(inserted.cells[10],'caption')
+assert.equal(inserted.cellFills[10],'#eeeeee')
+assert.deepEqual(inserted.cellMedia.slice(10,12),[image,video])
+assert.equal(inserted.cellMedia[5],null)
+assert.equal(inserted.cells[5],'')
+assert.equal(inserted.cellFills[5],'')
+const anchor = {row:2,col:3}
+const range = api.cellRange(anchor, {row:1,col:2})
+assert.deepEqual(range,[anchor,{row:2,col:2},{row:1,col:3},{row:1,col:2}])
+const gaps = api.toggleCell(range, {row:2,col:2})
+const cropped = api.copyTableCells(inserted,gaps)
+assert.deepEqual(cropped.cellMedia,[null,null,null,video])
+assert.deepEqual(cropped.cells,['','','',''])
+assert.deepEqual(cropped.cellFills,['','','',''])
+assert.deepEqual(cropped.rowHeights,[66,86])
+assert.deepEqual(cropped.colWidths,[140,140])
+assert.deepEqual(api.clearCells(inserted,gaps).cellMedia[10],image)
+assert.deepEqual(api.clearCells(inserted,gaps).cellMedia[11],null)
+assert.deepEqual(inserted.cellMedia[11],video)
+assert.deepEqual(api.toggleCell([anchor],anchor),[])
+assert.deepEqual(api.tableCellAt(inserted,{x:inserted.x+215,y:inserted.y+65}),{row:1,col:0})
+assert.deepEqual(api.tableLayout(api.resizeBox(inserted,'e',inserted.w,0)).widths,[460,340,280,280])
+assert.equal(api.resizeTrack(inserted,{axis:'col',index:3},-999).colWidths[3],32)
+assert.equal(api.resizeTrack(inserted,{axis:'row',index:3},-999).rowHeights[3],24)
+const capped = api.resizeTable(table,99,99)
+assert.equal(api.insertTableTrack(capped,'col',1),capped)
+assert.equal(api.insertTableTrack(capped,'row',1),capped)
+const [invalidSizes] = roundtrip([{...table,colWidths:[-1,0,2],rowHeights:[12]}])
+assert.deepEqual(api.tableLayout(invalidSizes),api.tableLayout(legacy))
+const rotatedTable = {...inserted,rotation:37}
+const corner = t=>api.rotatePoint({x:t.x,y:t.y},{x:t.x+t.w/2,y:t.y+t.h/2},t.rotation)
+const beforeDrag = corner(rotatedTable)
+const afterDrag = corner(api.resizeTrack(rotatedTable,{axis:'col',index:1},75))
+assert.ok(Math.hypot(beforeDrag.x-afterDrag.x,beforeDrag.y-afterDrag.y)<1e-8)
+const dividerPoint = api.rotatePoint({x:rotatedTable.x+230,y:rotatedTable.y+20},
+  {x:rotatedTable.x+rotatedTable.w/2,y:rotatedTable.y+rotatedTable.h/2},37)
+assert.deepEqual(api.tableDividerAt(rotatedTable,dividerPoint,0.5),{axis:'col',index:0})
+assert.equal(api.tableDividerAt({...rotatedTable,locked:true},dividerPoint,0.5),undefined)
+console.log('Passed legacy, shapes, connectors, styled text, table layout and file round trips')

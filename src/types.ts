@@ -13,6 +13,8 @@ export type LineOptions = {
 }
 export type Format = { bold?: boolean; italic?: boolean; underline?: boolean; strike?: boolean; color?: string; highlight?: boolean; link?: string }
 export type Run = { start: number; end: number; format: Format }
+export type TextMarks = Pick<Format, 'bold' | 'italic' | 'underline'>
+export type TextMark = keyof TextMarks
 export type Tool =
   | 'select'
   | 'hand'
@@ -83,6 +85,7 @@ export function fontStack(value: unknown) {
 }
 
 export interface StickyItem extends Box {
+  emptyMarks?: TextMarks
   type: 'sticky'
   text: string
   runs?: Run[]
@@ -94,6 +97,7 @@ export interface StickyItem extends Box {
 }
 
 export interface TextItem extends Box {
+  emptyMarks?: TextMarks
   type: 'text'
   text: string
   runs?: Run[]
@@ -105,6 +109,7 @@ export interface TextItem extends Box {
 }
 
 export interface ShapeItem extends Box {
+  emptyMarks?: TextMarks
   figure?: Figure
   type: 'rect' | 'ellipse' | 'diamond'
   text: string
@@ -128,8 +133,12 @@ export interface TableItem extends Box {
   type: 'table'
   rows: number
   cols: number
+  colWidths?: number[]
+  rowHeights?: number[]
   cells: string[]
   cellFills: string[]
+  cellMarks?: (TextMarks | null)[]
+  cellMedia: (CellMedia | null)[]
   fill: string
   stroke: string
   fontSize: number
@@ -139,10 +148,15 @@ export interface TableItem extends Box {
 }
 
 export type TableCell = { row: number; col: number }
+export type CellTarget = TableCell & { tableId: string }
+export type CellMedia =
+  | Pick<ImageItem, 'type' | 'src' | 'name'>
+  | Pick<VideoItem, 'type' | 'src' | 'name' | 'poster'>
 
 export type MindSide = 'left' | 'right'
 
 export interface MindNode {
+  marks?: TextMarks
   id: string
   text: string
   children: MindNode[]

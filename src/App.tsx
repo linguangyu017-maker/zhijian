@@ -13,6 +13,7 @@ import {
   applyStyle,
   cloneData,
   cloneItems,
+  copyTableCells,
   distributeObjects,
   expandGroupIds,
   expandMoveIds,
@@ -35,13 +36,17 @@ import {
 import { NotionError, pageExcerpt, readStored, refreshNotionPage, TOKEN_KEY } from './notion'
 import type { NotionPage } from './notion'
 import { boardNameFromPath, explainFileError, fileLabel, namesMatchPath, pickLocalFile } from './files'
-import { forgetEntry, libraryPathId, listLibrary, readStoredBoard, rememberBoard, toggleFavorite, type LibraryEntry } from './library'
+import { forgetEntry, libraryPathId, listLibrary, readStoredBoard, rememberBoard, sessionForFile, toggleFavorite, watchLibrary, type LibraryEntry } from './library'
 import { captureLibraryThumb } from './thumb'
 import { adoptSession, boardSessionId, isFreshBoard, startsOnHome } from './session'
 import { publishShare, readShare, sharedBoardId, sharedBoardMode, type ShareLinks } from './share'
-import { filesFromClipboard, mediaItemFromFile } from './images'
+import { filesFromClipboard, mediaItemFromFile, type PlacedMedia } from './images'
+import { cellIndex, clearCellMedia, fillCells, selectedCell } from './cellMedia'
+import { cellRange, clearCells } from './cellSelection'
+import type { CellTarget } from './types'
 import { exportViewport, selectionImage } from './paint'
 import type { Camera, DistributeAxis, Item, ObjectAlign, Point, Prefs, StylePatch, TableCell, Tool } from './types'
+import { handleMarkShortcut } from './components/TextMarks'
 import { DEFAULT_BACKGROUND, DEFAULT_PREFS } from './types'
 
 function listLibraryAfterRemember(name: string, path: string | null, items: Item[], background: string, text?: string, sessionId: string | null = null, dots = true) {
@@ -63,7 +68,7 @@ export function App() {
     const fresh = isFreshBoard()
     const saved = loadBoard(sessionId, !fresh)
     if (saved) return { sessionId, ...saved }
-    if (fresh) {
+    if (fresh || listLibrary().length) {
       return {
         sessionId,
         name: '未命名',
@@ -91,7 +96,8 @@ export function App() {
   const [selection, setSelectionState] = useState<string[]>([])
   const [tool, setToolState] = useState<Tool>(() => (sharedBoardMode() === 'preview' ? 'hand' : 'select'))
   const [editingId, setEditingState] = useState<string | null>(null)
-  const [editingCell, setEditingCellState] = useState<TableCell | null>(null)
+  const [selectedCells, setSelectedCells] = useState<TableCell[]>([])
+  const editingCell = selectedCells[0] ?? null
   const [editingNode, setEditingNodeState] = useState<string | null>(null)
   const [space, setSpace] = useState(false)
   const [epoch, setEpoch] = useState(0)
@@ -133,6 +139,8 @@ export function App() {
   const toastTimer = useRef(0)
   const filePathRef = useRef<string | null>(null)
   const sessionIdRef = useRef(boot.sessionId)
+  const opening = useRef(false)
+  const closing = useRef<Promise<boolean> | null>(null)
   const savedTextRef = useRef(savedText)
   const dirtyRef = useRef(false)
   const live = useRef<BoardApi>(null!)
@@ -180,6 +188,11 @@ export function App() {
 
   const setSelection = useCallback((value: SetStateAction<string[]>) => {
     const next = typeof value === 'function' ? value(selectionRef.current) : value
+    if (next.length !== 1 || next[0] !== selectionRef.current[0]) setSelectedCells([])
+    else {
+      const table = itemsRef.current.find(item => item.id === next[0])
+      if (table?.type === 'table') setSelectedCells(cells => cells.filter(cell => cellIndex(table, cell) >= 0))
+    }
     selectionRef.current = next
     setSelectionState(next)
   }, [])
@@ -191,7 +204,7 @@ export function App() {
   }, [])
 
   const setEditingCell = useCallback((cell: TableCell | null) => {
-    setEditingCellState(cell)
+    setSelectedCells(cell ? [cell] : [])
   }, [])
 
   const setEditingNode = useCallback((id: string | null) => {
@@ -330,11 +343,18 @@ export function App() {
     [commit, setSelection],
   )
 
+  function copySource() {
+    const cells = live.current.selectedCells
+    if (cells.length < 2) return itemsRef.current
+    const table = itemsRef.current.find(item => item.id === selectionRef.current[0])
+    return table?.type === 'table' ? [copyTableCells(table, cells)] : itemsRef.current
+  }
+
   const copyImage = useCallback(async () => {
     const ids = [...expandGroupIds(itemsRef.current, selectionRef.current)]
     if (!ids.length) return toast('请先选择要复制的对象')
     try {
-      const image = selectionImage(itemsRef.current, ids, backgroundRef.current)
+      const image = selectionImage(copySource(), ids, backgroundRef.current)
       try {
         await navigator.clipboard.write([new ClipboardItem({'image/png': image})])
         toast('已复制选区图片')
@@ -352,12 +372,31 @@ export function App() {
 
   const copySelection = useCallback(() => {
     const members = expandGroupIds(itemsRef.current, selectionRef.current)
-    const picked = itemsRef.current.filter((item) => members.has(item.id))
+    const picked = copySource().filter((item) => members.has(item.id))
     if (!picked.length) return
     clipboard.current = cloneData(picked)
     void navigator.clipboard.writeText(' ').catch(() => {})
     toast('已复制')
   }, [toast])
+
+  const putCellMedia = useCallback((target: CellTarget, media: PlacedMedia[]) => {
+    if (viewOnlyRef.current || homeOpenRef.current) return
+    const table = itemsRef.current.find(item => item.id === target.tableId)
+    if (table?.type !== 'table' || cellIndex(table, target) < 0) return toast('找不到目标单元格')
+    if (table.locked) return toast('请先解锁表格')
+    const result = fillCells(table, target, media)
+    if (!result.count) return toast('没有可用的空格，请增加行或列')
+    const next = itemsRef.current.map(item => item === table ? result.table : item)
+    if (boardText(nameRef.current, next, cameraRef.current, backgroundRef.current, dotsRef.current).length > 40_000_000) {
+      return toast('插入后将超过白板文件大小限制，请缩小文件或分批放到不同白板')
+    }
+    setEditingId(null)
+    commit(next)
+    setSelection([table.id])
+    setEditingCell({ row: target.row, col: target.col })
+    setTool('select')
+    if (result.count < media.length) toast(`空格不足，已放入前 ${result.count} 个文件`)
+  }, [commit, setEditingCell, setEditingId, setSelection, setTool, toast])
 
   const paste = useCallback((at?: Point | null) => {
     if (viewOnlyRef.current) return
@@ -365,19 +404,25 @@ export function App() {
       toast('还没有复制内容')
       return
     }
+    const cell = selectedCell(itemsRef.current, selectionRef.current, live.current.editingCell)
+    if (cell && clipboard.current.every((item): item is PlacedMedia => item.type === 'image' || item.type === 'video')) {
+      return putCellMedia(cell, clipboard.current)
+    }
     const target = at === undefined ? lastWorldRef.current : at
     const shift = pasteShift(clipboard.current, target)
     const copies = cloneItems(clipboard.current, shift.dx, shift.dy, nextZ(itemsRef.current), itemsRef.current)
     commit([...itemsRef.current, ...copies])
     setSelection(copies.map((item) => item.id))
-  }, [commit, setSelection, toast])
+  }, [commit, putCellMedia, setSelection, toast])
 
   const placeImages = useCallback(
-    async (files: File[], at?: Point) => {
+    async (files: File[], at?: Point, target?: CellTarget) => {
       if (viewOnlyRef.current) return
+      const session = sessionIdRef.current
+      if (target && itemsRef.current.find(item => item.id === target.tableId)?.locked) return toast('请先解锁表格')
       const el = viewportRef.current
       const origin = at ?? lastWorldRef.current ?? screenToWorld((el?.clientWidth ?? 800) / 2, (el?.clientHeight ?? 600) / 2, cameraRef.current)
-      const made: Item[] = []
+      const made: PlacedMedia[] = []
       let z = nextZ(itemsRef.current)
       let tooBig = false
       let videoFailed = false
@@ -391,10 +436,12 @@ export function App() {
         z += 1
         made.push(placed.item)
       }
-      if (!made.length) {
+      if (session !== sessionIdRef.current || homeOpenRef.current || viewOnlyRef.current) return
+      if (!made.length || (target && made.length !== files.length)) {
         toast(tooBig ? '这段视频太大，没有贴上' : videoFailed ? '这段视频没有贴上' : '这张图片没有贴上')
         return
       }
+      if (target) return putCellMedia(target, made)
       if (editingRef.current) {
         commitEdit()
         setEditingId(null)
@@ -405,7 +452,7 @@ export function App() {
       const video = made.find((item) => item.type === 'video')
       if (video) setPreview(video.id)
     },
-    [commit, commitEdit, setEditingId, setPreview, setSelection, setTool, toast],
+    [commit, commitEdit, putCellMedia, setEditingId, setPreview, setSelection, setTool, toast],
   )
 
   const reorder = useCallback(
@@ -541,12 +588,16 @@ export function App() {
 
   const applyBoard = useCallback(
     (board: { name: string; items: Item[]; camera: Camera; background: string; dots: boolean }, path: string | null) => {
+      if (path) {
+        const session = sessionForFile(path)
+        sessionIdRef.current = session
+        adoptSession(session)
+      }
       past.current = []
       future.current = []
       gestureBase.current = null
       editBase.current = null
       itemsRef.current = board.items
-      nameRef.current = board.name
       filePathRef.current = path
       setItems(board.items)
       const displayName = path ? boardNameFromPath(path) : board.name
@@ -567,7 +618,8 @@ export function App() {
       setEditingId(null)
       setEditingCell(null)
       setFilePath(path)
-      setSavedText(boardText(displayName, board.items, board.camera, board.background, board.dots))
+      savedTextRef.current = boardText(displayName, board.items, board.camera, board.background, board.dots)
+      setSavedText(savedTextRef.current)
       dirtyRef.current = false
       bump()
     },
@@ -587,15 +639,21 @@ export function App() {
           }
           const syncTitle = pickedPath || saveAs
           const title = syncTitle ? boardNameFromPath(target) : nameRef.current.trim() || '未命名'
+          const text = boardText(title, itemsRef.current, cameraRef.current, backgroundRef.current, dotsRef.current)
+          await bridge.write(target, text)
           if (syncTitle) {
+            if (filePathRef.current && libraryPathId(filePathRef.current) !== libraryPathId(target)) {
+              sessionIdRef.current = sessionForFile(target)
+              adoptSession(sessionIdRef.current)
+            }
             nameRef.current = title
             setName(title)
           }
-          const text = boardText(title, itemsRef.current, cameraRef.current, backgroundRef.current, dotsRef.current)
-          await bridge.write(target, text)
           filePathRef.current = target
           setFilePath(target)
+          savedTextRef.current = text
           setSavedText(text)
+          saveBoard(sessionIdRef.current, title, itemsRef.current, cameraRef.current, backgroundRef.current, dotsRef.current)
           setLibrary(listLibraryAfterRemember(title, target, itemsRef.current, backgroundRef.current, text, sessionIdRef.current, dotsRef.current))
           toast(`已保存 ${fileLabel(target)}`)
           return
@@ -692,17 +750,22 @@ export function App() {
     }
   }, [openBoardPayload, toast])
 
+  const recoverCopy = useCallback(() => {
+    sessionIdRef.current = crypto.randomUUID().slice(0, 16)
+    adoptSession(sessionIdRef.current)
+    setHomeOpen(false)
+    toast('无法确认缓存对应的原文件，已恢复为独立副本，请另存为')
+  }, [toast])
+
   const openLibraryEntry = useCallback(
-    async (entry: LibraryEntry) => {
-      const sameSession = !!entry.sessionId && entry.sessionId === sessionIdRef.current
-      if (sameSession) {
-        setHomeOpen(false)
-        return
-      }
+    async (entry: LibraryEntry, resume = false) => {
+      if (opening.current) return
+      opening.current = true
       try {
         let text = ''
         let path: string | null = entry.path
-        if (entry.path && window.zhijian?.readPath) {
+        if (entry.path) {
+          if (!window.zhijian?.readPath) throw new Error('请通过「打开文件」重新选择这张白板')
           const picked = await window.zhijian.readPath(entry.path)
           text = picked.text
           path = picked.path
@@ -730,23 +793,48 @@ export function App() {
         }
         const board = parseBoard(text)
         if (!board) {
+          if (resume) return recoverCopy()
           toast('没有打开这张白板')
           return
+        }
+        if (resume && path && (!sameItems(board.items, itemsRef.current) ||
+          board.background !== backgroundRef.current || board.dots !== dotsRef.current)) {
+          // A recovered draft can contain changes that never reached disk.
+          return recoverCopy()
         }
         if (!homeOpenRef.current) {
           await openBoardInNewWindow(text, path)
           toast(path ? `已在新窗口打开 ${fileLabel(path)}` : '已在新窗口打开这张白板')
           return
         }
+        if (!path) {
+          sessionIdRef.current = crypto.randomUUID().slice(0, 16)
+          adoptSession(sessionIdRef.current)
+        }
         applyBoard(board, path)
         setHomeOpen(false)
-        setLibrary(listLibraryAfterRemember(path ? boardNameFromPath(path) : board.name, path, board.items, board.background, text, entry.sessionId ?? sessionIdRef.current, board.dots))
+        setLibrary(listLibraryAfterRemember(path ? boardNameFromPath(path) : board.name, path, board.items, board.background, text, sessionIdRef.current, board.dots))
       } catch (error) {
+        if (resume) return recoverCopy()
         toast(explainFileError(error))
+      } finally {
+        opening.current = false
       }
     },
-    [applyBoard, openBoardInNewWindow, toast],
+    [applyBoard, openBoardInNewWindow, recoverCopy, toast],
   )
+
+  function continueEditing() {
+    if (!filePathRef.current) {
+      const linked = library.filter(entry => entry.path && entry.sessionId === sessionIdRef.current)
+      if (linked.length === 1 && linked[0].path && namesMatchPath(name, linked[0].path)) {
+        void openLibraryEntry(linked[0], true)
+        return
+      }
+      if (linked.length) return recoverCopy()
+    }
+    setHomeOpen(false)
+  }
 
   const shareText = useCallback(
     async (text: string) => {
@@ -812,28 +900,34 @@ export function App() {
     void openNewWindow()
   }, [openNewWindow])
 
-  const closeBoard = useCallback(async () => {
+  const flushFile = useCallback(async () => {
+    if (homeOpenRef.current) return true
     const bridge = window.zhijian
     const current = filePathRef.current
     if (!bridge?.write || !bridge.rename || !current) return true
     const title = nameRef.current.trim() || '未命名'
     try {
       const text = boardText(title, itemsRef.current, cameraRef.current, backgroundRef.current, dotsRef.current)
-      await bridge.write(current, text)
-      setSavedText(text)
+      if (text === savedTextRef.current && namesMatchPath(title, current)) return true
+      if (text !== savedTextRef.current) {
+        await bridge.write(current, text)
+        savedTextRef.current = text
+        setSavedText(text)
+      }
       if (boardNameFromPath(current) === title) {
         setLibrary(listLibraryAfterRemember(title, current, itemsRef.current, backgroundRef.current, text, sessionIdRef.current, dotsRef.current))
         return true
       }
       const next = await bridge.rename(current, title)
+      filePathRef.current = next
+      setFilePath(next)
       forgetEntry(libraryPathId(current))
       const finalName = boardNameFromPath(next)
       const packed = boardText(finalName, itemsRef.current, cameraRef.current, backgroundRef.current, dotsRef.current)
       if (packed !== text) await bridge.write(next, packed)
-      filePathRef.current = next
-      setFilePath(next)
       nameRef.current = finalName
       setName(finalName)
+      savedTextRef.current = packed
       setSavedText(packed)
       setLibrary(listLibraryAfterRemember(finalName, next, itemsRef.current, backgroundRef.current, packed, sessionIdRef.current, dotsRef.current))
       return true
@@ -842,6 +936,14 @@ export function App() {
       return false
     }
   }, [toast])
+
+  // Blurring the title and clicking Home can request the same rename at once.
+  const closeBoard = useCallback(() => {
+    if (!closing.current) {
+      closing.current = flushFile().finally(() => { closing.current = null })
+    }
+    return closing.current
+  }, [flushFile])
 
   useEffect(() => {
     const shareId = sharedBoardId()
@@ -993,6 +1095,13 @@ export function App() {
     setEditingId,
     editingCell,
     setEditingCell,
+    selectedCells,
+    setSelectedCells,
+    clearSelectedCells: () => {
+      const table = itemsRef.current.find(item => item.id === selectionRef.current[0])
+      if (table?.type !== 'table' || table.locked || selectedCells.length < 2) return
+      commit(itemsRef.current.map(item => item === table ? clearCells(table, selectedCells) : item))
+    },
     editingNode,
     setEditingNode,
     space,
@@ -1090,6 +1199,9 @@ export function App() {
     openHome: () => {
       void closeBoard().then((ok) => {
         if (!ok) return
+        if (!saveBoard(sessionIdRef.current, nameRef.current, itemsRef.current, cameraRef.current, backgroundRef.current, dotsRef.current) && !filePathRef.current) {
+          toast('浏览器这次没能存下画板')
+        }
         if (itemsRef.current.length > 0 || filePathRef.current) {
           const entry = rememberBoard({
             name: nameRef.current,
@@ -1098,9 +1210,7 @@ export function App() {
             background: backgroundRef.current,
             items: itemsRef.current,
           })
-          void captureLibraryThumb(entry.id, itemsRef.current, backgroundRef.current, dotsRef.current).then(() => {
-            setLibrary(listLibrary())
-          })
+          void captureLibraryThumb(entry.id, itemsRef.current, backgroundRef.current, dotsRef.current)
         }
         setLibrary(listLibrary())
         setHomeOpen(true)
@@ -1110,19 +1220,29 @@ export function App() {
 
   useEffect(() => {
     if (boot.items.length === 0) return
-    const linked = listLibrary().find((entry) => entry.sessionId === boot.sessionId && entry.path)
-    const path = linked?.path ?? null
-    if (path) {
-      filePathRef.current = path
-      setFilePath(path)
-    }
-    setLibrary(listLibraryAfterRemember(path ? boardNameFromPath(path) : boot.name, path, boot.items, boot.background, undefined, boot.sessionId, boot.dots))
+    // A cached board is not an open file. Only a successful read or save binds a path.
+    const linked = listLibrary().filter((entry) => entry.sessionId === boot.sessionId)
+    if (linked.some(entry => entry.path) || (homeOpenRef.current && linked.length)) return
+    if (homeOpenRef.current) saveBoard(boot.sessionId, boot.name, boot.items, boot.camera, boot.background, boot.dots)
+    setLibrary(listLibraryAfterRemember(boot.name, null, boot.items, boot.background, undefined, boot.sessionId, boot.dots))
   }, [boot])
 
   useEffect(() => {
+    if (!homeOpen) return
+    const refresh = () => setLibrary(listLibrary())
+    const unsubscribe = watchLibrary(refresh)
+    refresh()
+    return unsubscribe
+  }, [homeOpen])
+
+  useEffect(() => {
+    if (homeOpen) return
     const timer = window.setTimeout(() => {
-      if (!saveBoard(sessionIdRef.current, name, items, camera, background, dots)) toast('浏览器这次没能存下画板')
-      else if (items.length > 0 || filePathRef.current) {
+      if (!saveBoard(sessionIdRef.current, name, items, camera, background, dots) && !filePathRef.current) {
+        toast('浏览器这次没能存下画板')
+        return
+      }
+      if (items.length > 0 || filePathRef.current || listLibrary().some(entry => entry.sessionId === sessionIdRef.current)) {
         const entry = rememberBoard({
           name,
           path: filePathRef.current,
@@ -1132,9 +1252,9 @@ export function App() {
         })
         void captureLibraryThumb(entry.id, items, background, dots)
       }
-    }, 400)
+    }, 180)
     return () => window.clearTimeout(timer)
-  }, [name, items, camera, background, dots, toast])
+  }, [name, items, camera, background, dots, toast, homeOpen])
 
   useEffect(() => {
     document.title = homeOpen ? '纸间' : `${dirty && !viewOnly ? '● ' : ''}${name || '未命名'}${viewOnly ? ' · 预览' : ''} · 纸间`
@@ -1144,7 +1264,25 @@ export function App() {
     const bridge = window.zhijian
     if (!bridge?.onBeforeClose || !bridge.finishClose) return
     bridge.onBeforeClose(() => {
-      void closeBoard().then((ok) => bridge.finishClose?.(ok))
+      if (homeOpenRef.current) {
+        void bridge.finishClose?.(true)
+        return
+      }
+      const changed = dirtyRef.current
+      void closeBoard().then((ok) => {
+        // The window may close before the debounced cache update runs.
+        if (ok && changed && !homeOpenRef.current) {
+          const stored = saveBoard(sessionIdRef.current, nameRef.current, itemsRef.current, cameraRef.current, backgroundRef.current, dotsRef.current)
+          if (!filePathRef.current && itemsRef.current.length) {
+            if (!stored) {
+              toast('草稿未能缓存，请先另存为文件')
+              return bridge.finishClose?.(false)
+            }
+            rememberBoard({ name: nameRef.current, path: null, sessionId: sessionIdRef.current, background: backgroundRef.current, items: itemsRef.current })
+          }
+        }
+        return bridge.finishClose?.(ok)
+      })
     })
   }, [closeBoard])
 
@@ -1246,6 +1384,10 @@ export function App() {
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'VIDEO' || target.isContentEditable) return
       }
       if (api.previewId) return
+      if (!event.isComposing && handleMarkShortcut(api, event)) {
+        event.preventDefault()
+        return
+      }
       if (event.key === ' ') {
         event.preventDefault()
         if (!event.repeat) setSpace(true)
@@ -1267,6 +1409,10 @@ export function App() {
         }
         if (api.tool !== 'select') {
           api.setTool('select')
+          return
+        }
+        if (api.selectedCells.length > 1) {
+          api.setEditingCell(api.editingCell)
           return
         }
         api.setSelection([])
@@ -1316,6 +1462,21 @@ export function App() {
       }
       if (key === 'backspace' || key === 'delete') {
         event.preventDefault()
+        if (event.repeat) return
+        if (api.selectedCells.length > 1) {
+          api.clearSelectedCells()
+          return
+        }
+        const cell = selectedCell(api.itemsRef.current, api.selectionRef.current, api.editingCell)
+        if (cell) {
+          const table = api.itemsRef.current.find(item => item.id === cell.tableId)
+          if (table?.type === 'table') {
+            if (table.locked) return api.toast('请先解锁表格')
+            const next = table.cellMedia[cellIndex(table, cell)] ? clearCellMedia(table, cell) : clearCells(table, [cell])
+            api.commit(api.itemsRef.current.map(item => item === table ? next : item))
+            return
+          }
+        }
         api.deleteIds(api.selectionRef.current)
         return
       }
@@ -1325,6 +1486,16 @@ export function App() {
       }
       if (event.key.startsWith('Arrow')) {
         event.preventDefault()
+        if (api.editingCell && (event.shiftKey || api.selectedCells.length > 1)) {
+          const table = api.itemsRef.current.find(item => item.id === api.selectionRef.current[0])
+          if (table?.type === 'table' && !table.locked && !table.groupId) {
+            const last = api.selectedCells[api.selectedCells.length - 1]
+            const row = clamp(last.row + Number(key === 'arrowdown') - Number(key === 'arrowup'), 0, table.rows - 1)
+            const col = clamp(last.col + Number(key === 'arrowright') - Number(key === 'arrowleft'), 0, table.cols - 1)
+            api.setSelectedCells(event.shiftKey ? cellRange(api.editingCell, { row, col }) : [{ row, col }])
+            return
+          }
+        }
         const step = event.shiftKey ? 24 : 4
         const delta = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[event.key]
         if (delta) api.nudge(delta[0], delta[1])
@@ -1370,7 +1541,7 @@ export function App() {
         }
         if (item?.type === 'table') {
           api.freshEdit.current = null
-          api.setEditingCell({ row: 0, col: 0 })
+          api.setEditingCell(api.editingCell && cellIndex(item, api.editingCell) >= 0 ? api.editingCell : { row: 0, col: 0 })
           api.setEditingId(item.id)
           return
         }
@@ -1409,15 +1580,16 @@ export function App() {
     }
     const onBlur = () => setSpace(false)
     const onPaste = (event: ClipboardEvent) => {
-      if (live.current.viewOnly) return
+      if (live.current.viewOnly || live.current.previewId || homeOpenRef.current) return
       const target = event.target
+      const images = filesFromClipboard(event.clipboardData)
+      const cell = selectedCell(itemsRef.current, selectionRef.current, live.current.editingCell)
       if (target instanceof HTMLElement) {
         const tag = target.tagName
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable) return
+        if (tag === 'INPUT' || target.isContentEditable || (tag === 'TEXTAREA' && !(cell && images.length))) return
       }
-      const images = filesFromClipboard(event.clipboardData)
       event.preventDefault()
-      if (images.length) void live.current.placeImages(images)
+      if (images.length) void live.current.placeImages(images, undefined, cell)
       else live.current.paste()
     }
     window.addEventListener('keydown', onKeyDown)
@@ -1453,7 +1625,7 @@ export function App() {
             entries={library}
             canContinue={items.length > 0 || !!filePath}
             continueName={name}
-            onContinue={() => setHomeOpen(false)}
+            onContinue={continueEditing}
             onCreate={() => {
               if (items.length === 0 && !filePath && !dirty) {
                 setHomeOpen(false)

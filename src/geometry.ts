@@ -1,4 +1,5 @@
 import type { ArrowItem, Camera, Handle, Item, Point, Rect, Side } from './types'
+import { tableLayout, type Divider } from './tableLayout'
 
 import { figurePath } from './flow'
 let hitContext: CanvasRenderingContext2D | null
@@ -261,11 +262,31 @@ function hits(item: Item, point: Point, slack: number, items: Item[]) {
 
 export function tableCellAt(item: Extract<Item, { type: 'table' }>, point: Point): { row: number; col: number } {
   const local = toLocal(item, point)
-  const colWidth = item.w / Math.max(1, item.cols)
-  const rowHeight = item.h / Math.max(1, item.rows)
-  const col = Math.min(item.cols - 1, Math.max(0, Math.floor((local.x - item.x) / colWidth)))
-  const row = Math.min(item.rows - 1, Math.max(0, Math.floor((local.y - item.y) / rowHeight)))
-  return { row, col }
+  const { x, y } = tableLayout(item)
+  const col = x.findIndex((edge, i) => i > 0 && local.x - item.x < edge)
+  const row = y.findIndex((edge, i) => i > 0 && local.y - item.y < edge)
+  return { row: row < 0 ? item.rows - 1 : row - 1, col: col < 0 ? item.cols - 1 : col - 1 }
+}
+
+export function tableDividerAt(item: Item, point: Point, zoom: number): Divider | undefined {
+  if (item.type !== 'table' || item.locked || item.groupId) return
+  const local = toLocal(item, point)
+  const { x, y } = tableLayout(item)
+  let closest: Divider | undefined
+  let distance = 5 / zoom
+  function check(axis: Divider['axis'], edges: number[], position: number) {
+    for (let i = 1; i < edges.length; i++) {
+      const gap = Math.abs(position - edges[i])
+      const size = position < edges[i] ? edges[i] - edges[i - 1] : (edges[i + 1] ?? Infinity) - edges[i]
+      if (gap <= distance && gap < size / 3) {
+        closest = { axis, index: i - 1 }
+        distance = gap
+      }
+    }
+  }
+  check('col', x, local.x - item.x)
+  check('row', y, local.y - item.y)
+  return closest
 }
 
 export function hitTest(items: Item[], p: Point, zoom: number, skip?: Set<string>): Item | null {

@@ -180,6 +180,7 @@ button:focus-visible, input:focus-visible, a:focus-visible {
   border-radius: 8px;
   padding: 4px 6px;
 }
+.video-stage img { display: block; max-width: 100%; max-height: 76vh; margin: auto; object-fit: contain; }
 .video-stage video {
   display: block;
   width: 100%;
@@ -232,12 +233,70 @@ button:focus-visible, input:focus-visible, a:focus-visible {
 .table-item {
   display: grid;
   box-sizing: border-box;
-  border-top: 1.5px solid;
-  border-left: 1.5px solid;
   overflow: hidden;
   box-shadow: 0 10px 24px rgba(70, 45, 20, 0.06);
 }
+.table-item::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-top: 1.5px solid;
+  border-left: 1.5px solid;
+  border-color: inherit;
+  pointer-events: none;
+}
+.table-guides { position: absolute; z-index: 4; pointer-events: none; --guide: #386bff; }
+.table-guide { position: absolute; }
+.table-guide.guide-col { width: 2px; margin-left: -1px; height: 100%; top: 0; }
+.table-guide.guide-row { height: 2px; margin-top: -1px; width: 100%; left: 0; }
+.table-guide button {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  place-content: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  padding: 0;
+  background: transparent;
+  color: transparent;
+  pointer-events: auto;
+  font: 20px/1 Arial, sans-serif;
+}
+.table-guide.guide-col button { left: 50%; bottom: 100%; transform: translateX(-50%); }
+.table-guide.guide-row button { top: 50%; right: 100%; transform: translateY(-50%); }
+.table-guide button::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  width: 5px;
+  height: 5px;
+  background: #8791a2;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #ffffffbc;
+}
+.table-guide:is(.hot, :hover, :focus-within) { background: var(--guide); z-index: 1; }
+.table-guide:is(.hot, :hover, :focus-within) button { color: white; }
+.table-guide:is(.hot, :hover, :focus-within) button::before {
+  width: 22px;
+  height: 22px;
+  background: var(--guide);
+}
+.table-guide button:is(:hover, :focus-visible)::after {
+  content: attr(data-label);
+  position: absolute;
+  bottom: calc(100% + 6px);
+  width: max-content;
+  padding: 7px 11px;
+  border-radius: 7px;
+  background: #22262d;
+  font: 500 12px/1.5 "Microsoft YaHei", sans-serif;
+  pointer-events: none;
+  box-shadow: 0 4px 14px #0002;
+}
 .table-cell {
+  position: relative;
   min-width: 0;
   min-height: 0;
   box-sizing: border-box;
@@ -251,6 +310,26 @@ button:focus-visible, input:focus-visible, a:focus-visible {
 }
 .table-cell.head { font-weight: 650; }
 .table-cell.on { box-shadow: inset 0 0 0 2px #c44832; }
+.table-cell.in-range::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: #386bff20;
+  box-shadow: inset 0 0 0 1.5px #386bff;
+  pointer-events: none;
+}
+.table-cell.in-range.on::after { box-shadow: inset 0 0 0 3px #2455df; background: #386bff0d; }
+.table-cell.in-range.on { box-shadow: none; }
+.cell-count { font-size: 13px; color: #2455b8; font-weight: 600; white-space: nowrap; }
+.table-cell.drop-cell { box-shadow: inset 0 0 0 3px #168365; }
+.table-cell.drop-cell::after { content: ''; position: absolute; inset: 0; background: #16836526; }
+.cell-media { position: absolute; inset: 3px; display: grid; place-items: center; }
+.cell-media img { position: absolute; width: 100%; height: 100%; object-fit: contain; }
+.cell-play {
+  position: relative; display: grid; place-items: center; border-radius: 50%;
+  width: 24px; height: 24px; font-size: 11px; color: white; background: #211c17bb;
+}
+.selection-bar .cell-insert { color: #a63724; background: #c4483212; }
 
 .mind-map { overflow: visible; }
 .mind-links { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
@@ -420,6 +499,26 @@ button:focus-visible, input:focus-visible, a:focus-visible {
   background: rgba(34, 30, 26, 0.05);
 }
 .icon-button.on { color: #c44832; }
+.text-marks {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-synthesis: weight style;
+}
+.text-marks button {
+  width: 28px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  font: 15px/1 Arial, sans-serif;
+  text-underline-offset: 2px;
+}
+.text-marks button:hover { background: #221e1a0f; }
+.text-marks button[aria-label="斜体"] { font-family: Georgia, serif; font-size: 18px; }
+.text-marks button[aria-pressed="true"] { background: #c448321c; color: #a63724; }
+.editor { font-synthesis: weight style; }
 .font-pick {
   max-width: 92px;
   height: 30px;
@@ -583,6 +682,23 @@ button:focus-visible, input:focus-visible, a:focus-visible {
   padding: 0 8px;
   border-radius: 14px;
   overflow: auto;
+}
+.selection-bar:has(.cell-insert) {
+  width: max-content;
+  gap: 2px;
+  height: auto;
+  min-height: 46px;
+  padding: 5px 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.selection-bar:has(.cell-insert) .text-button { padding: 0 5px; }
+.selection-bar:has(.cell-insert) .icon-button { width: 28px; }
+.selection-bar:has(.cell-insert) .font-size button { width: 22px; }
+.selection-bar:has(.cell-insert) .rule { margin: 0 2px; }
+.selection-bar:has(.cell-insert) .table-count { min-width: 32px; }
+@media (max-width: 1290px) {
+  .selection-bar:has(.cell-insert) { max-width: min(710px, calc(100% - 100px)); }
 }
 .menu { max-height: min(72vh, 560px); overflow: auto; }
 .swatches { display: flex; gap: 5px; }

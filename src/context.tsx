@@ -1,7 +1,7 @@
 import { createContext, useContext } from 'react'
 import type { Dispatch, MutableRefObject, ReactNode, RefObject, SetStateAction } from 'react'
 import type { NotionPage } from './notion'
-import type { Camera, DistributeAxis, Item, ObjectAlign, Point, Prefs, StylePatch, TableCell, Tool } from './types'
+import type { Camera, CellTarget, DistributeAxis, Item, ObjectAlign, Point, Prefs, StylePatch, TableCell, Tool } from './types'
 
 export type BoardApi = {
   name: string
@@ -20,6 +20,9 @@ export type BoardApi = {
   editingId: string | null
   setEditingId: (id: string | null) => void
   editingCell: TableCell | null
+  selectedCells: TableCell[]
+  setSelectedCells: (cells: TableCell[]) => void
+  clearSelectedCells: () => void
   setEditingCell: (cell: TableCell | null) => void
   editingNode: string | null
   setEditingNode: (id: string | null) => void
@@ -88,7 +91,7 @@ export type BoardApi = {
   copyImage: () => Promise<void>
   copySelection: () => void
   paste: (at?: Point | null) => void
-  placeImages: (files: File[], at?: Point) => Promise<void>
+  placeImages: (files: File[], at?: Point, target?: CellTarget) => Promise<void>
   previewId: string | null
   setPreview: (id: string | null) => void
   openHome: () => void

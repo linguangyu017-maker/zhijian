@@ -4,9 +4,12 @@ import { createPortal } from 'react-dom'
 import { COLOR_BOARD, clamp01, colorToHsv, hsvToHex, parseHex, sameColor } from '../color'
 import type { Hsv } from '../color'
 import { FigurePicker, LineTools } from './FlowTools'
+import { SelectionMarks } from './TextMarks'
+import { cellIndex, cellPreviewId, clearCellMedia, previewMedia } from '../cellMedia'
+import type { TableCell, TableItem } from '../types'
 import { useBoard } from '../context'
 import { addMindChild, canGrowMind, mindAnchor, mindParentId, refitMind, removeMindNode } from '../mind'
-import { applyStyle, editableField, paintTableCell, resizeTable, reverseArrow, tableCellFill, TABLE_MAX_COLS, TABLE_MAX_ROWS } from '../model'
+import { applyStyle, editableField, paintTableCells, resizeTable, reverseArrow, tableCellFill, TABLE_MAX_COLS, TABLE_MAX_ROWS } from '../model'
 import type { AlignX, AlignY, DistributeAxis, Item, ObjectAlign, StylePatch, Tool } from '../types'
 import { BOARD_BACKGROUNDS, FONT_SIZES, PEN_STYLES, PEN_WIDTHS, TEXT_FONTS, fontIdOf, penLook } from '../types'
 import type { FontId, PenStyle } from '../types'
@@ -331,6 +334,26 @@ export function Toolbar() {
   )
 }
 
+function CellColor({ table }: { table: TableItem }) {
+  const board = useBoard()
+  const cells = board.selectedCells
+  if (!cells.length) return null
+  return (
+    <ColorControl
+      label="格子"
+      color={tableCellFill(table, cellIndex(table, cells[0])) || table.fill}
+      field="fill"
+      allowEmpty
+      onPick={(value, dragging) => {
+        const next = board.itemsRef.current.map(item => item.id === table.id && item.type === 'table' && !item.locked
+          ? paintTableCells(item, cells, value) : item)
+        if (dragging) board.preview(next)
+        else board.commit(next)
+      }}
+    />
+  )
+}
+
 export function SelectionBar() {
   const board = useBoard()
   if (board.viewOnly || board.editingId && board.items.some(x=>x.id===board.editingId && 'text' in x) || board.tool==='arrow' || !board.selection.length) return null
@@ -341,8 +364,27 @@ export function SelectionBar() {
   const locked = selected.every((item) => item.locked)
   const grouped = selected.some((item) => item.groupId)
   const many = selected.length > 1
+  if (!many && !locked && primary.type === 'table' && board.selectedCells.length > 1) {
+    return (
+      <div className="selection-bar" aria-label="单元格多选">
+        <span className="cell-count" role="status">已选 {board.selectedCells.length} 格</span>
+        <span className="rule" />
+        <span>底色</span>
+        <CellColor table={primary} />
+        <SelectionMarks />
+        <span className="rule" />
+        <button className="text-button" title="复制为一张新表  Ctrl+C" onClick={board.copySelection}>复制</button>
+        <button className="text-button" title="复制所选格子为图片  Ctrl+Shift+C" onClick={() => void board.copyImage()}>复制为图片</button>
+        <button className="text-button" title="清空所选格子的文字和媒体，保留格式  Delete" onClick={board.clearSelectedCells}>清空内容</button>
+        <button className="text-button" title="返回起始格  Esc" onClick={() => board.setEditingCell(board.editingCell)}>取消多选</button>
+      </div>
+    )
+  }
   return (
     <div className="selection-bar">
+      {!locked && primary.type === 'table' && !many && board.editingCell && (
+        <CellMediaTools table={primary} cell={board.editingCell} />
+      )}
       {uniform && !locked && primary.type === 'sticky' && <ColorControl label="便签颜色" color={primary.color} field="sticky" />}
       {uniform && !locked && (primary.type === 'rect' || primary.type === 'ellipse' || primary.type === 'diamond' || primary.type === 'table') && (
         <>
@@ -351,23 +393,7 @@ export function SelectionBar() {
         </>
       )}
       {uniform && !locked && primary.type === 'table' && selected.length === 1 && board.editingCell && (
-        <ColorControl
-          label="格子"
-          color={tableCellFill(primary, board.editingCell.row * primary.cols + board.editingCell.col) || primary.fill}
-          field="fill"
-          allowEmpty
-          onPick={(value, dragging) => {
-            const cell = board.editingCell
-            if (!cell) return
-            const next = board.itemsRef.current.map((item) => (item.id === primary.id && item.type === 'table' ? paintTableCell(item, cell.row, cell.col, value) : item))
-            if (dragging) {
-              if (!board.itemsRef.current) return
-              board.preview(next)
-              return
-            }
-            board.commit(next)
-          }}
-        />
+        <CellColor table={primary} />
       )}
       {uniform && !locked && primary.type === 'table' && selected.length === 1 && <TableExtent item={primary} />}
       {uniform && !locked && primary.type === 'mind' && selected.length === 1 && <MindBar item={primary} />}
@@ -404,6 +430,7 @@ export function SelectionBar() {
           <span className="rule" />
           <FontPicker value={fontIdOf(primary.fontFamily)} />
           <FontSize size={primary.fontSize} />
+          <SelectionMarks />
           {!many && <TextAlign item={primary} />}
         </>
       )}
@@ -449,7 +476,7 @@ export function SelectionBar() {
       <button type="button" className="icon-button" aria-label="放到最后" onClick={() => board.reorder(board.selection, 'back')}>
         <BackIcon />
       </button>
-      <button type="button" className="icon-button danger" aria-label="删除" onClick={() => board.deleteIds(board.selection)}>
+      <button type="button" className="icon-button danger" aria-label="删除" title={primary.type === 'table' ? '删除整张表格' : '删除'} onClick={() => board.deleteIds(board.selection)}>
         <TrashIcon />
       </button>
     </div>
@@ -606,10 +633,48 @@ function MindBar({ item }: { item: Extract<Item, { type: 'mind' }> }) {
       <span className="rule" />
       <FontPicker value={fontIdOf(item.fontFamily)} />
       <FontSize size={item.fontSize} />
+      <SelectionMarks />
       <button type="button" className="text-button" onClick={grow}>加分支</button>
       {board.editingNode && board.editingNode !== item.root.id && (
         <button type="button" className="text-button" onClick={drop}>删除此支</button>
       )}
+    </>
+  )
+}
+
+function CellMediaTools({ table, cell, close }: { table: TableItem; cell: TableCell; close?: () => void }) {
+  const board = useBoard()
+  const input = useRef<HTMLInputElement>(null)
+  const index = cellIndex(table, cell)
+  if (index < 0) return null
+  const media = table.cellMedia[index]
+  const remove = () => {
+    board.commit(board.itemsRef.current.map(item => item.id === table.id && item.type === 'table' ? clearCellMedia(item, cell) : item))
+    close?.()
+  }
+  return (
+    <>
+      <input
+        type="file" hidden accept="image/*,video/*" multiple={!media} ref={input} aria-label="选择单元格媒体"
+        onChange={event => {
+          const files = Array.from(event.currentTarget.files ?? [])
+          event.currentTarget.value = ''
+          if (files.length) void board.placeImages(files, undefined, { ...cell, tableId: table.id })
+          close?.()
+        }}
+      />
+      <button type="button" className="text-button cell-insert" onClick={() => input.current?.click()}
+        title={media ? '只替换当前格子的媒体，保留文字' : '也可以拖入文件或粘贴图片，多选文件依次填入空格'}>
+        {media ? '替换媒体' : '＋ 图片 / 视频'}
+      </button>
+      {media && <>
+        <button type="button" className="text-button" onClick={() => { board.setPreview(cellPreviewId(table, index)); close?.() }}>
+          {media.type === 'video' ? '播放视频' : '查看原图'}
+        </button>
+        {!close && <button type="button" className="text-button" onClick={() => board.setEditingId(table.id)}>编辑文字</button>}
+        <button type="button" className="text-button danger" onClick={remove}>移除媒体</button>
+      </>}
+      {!close && <span className="rule" />}
     </>
   )
 }
@@ -914,10 +979,26 @@ export function Menu() {
   const left = Math.min(board.menu.x, window.innerWidth - 196)
   const top = Math.min(board.menu.y, window.innerHeight - 420)
   const close = () => board.setMenu(null)
+  if (primary?.type === 'table' && selected.length === 1 && !locked && board.selectedCells.length > 1) {
+    return (
+      <>
+        <button type="button" className="scrim" aria-label="关闭菜单" onClick={close} />
+        <div className="menu" style={{ left, top: Math.min(board.menu.y, window.innerHeight - 184) }} role="menu">
+          <button type="button" onClick={() => { board.copySelection(); close() }}>复制所选格子</button>
+          <button type="button" onClick={() => { void board.copyImage(); close() }}>复制为图片</button>
+          <button type="button" onClick={() => { board.setEditingCell(board.editingCell); close() }}>取消多选</button>
+          <button type="button" className="danger" onClick={() => { board.clearSelectedCells(); close() }}>清空所选 {board.selectedCells.length} 格内容</button>
+        </div>
+      </>
+    )
+  }
   return (
     <>
       <button type="button" className="scrim" aria-label="关闭菜单" onClick={close} />
       <div className="menu" style={{ left, top }} role="menu">
+        {primary?.type === 'table' && !locked && selected.length === 1 && board.editingCell && (
+          <CellMediaTools table={primary} cell={board.editingCell} close={close} />
+        )}
         {primary?.type === 'video' && selected.length === 1 && (
           <button type="button" onClick={() => { board.setPreview(primary.id); close() }}>
             预览
@@ -1015,6 +1096,8 @@ const SHORTCUTS: [string, string][] = [
   ['Shift 1', '适配全部'],
   ['Shift 2', '适配选中'],
   ['双击', '编辑，表格点格子，导图点节点'],
+  ['Shift + 点击 / 拖动 / 方向键', '在表格中连续选择单元格'],
+  ['Ctrl + 点击', '逐个添加或取消单元格'],
   ['Tab / Enter', '表格换格；导图里 Tab 加子支，Enter 加同级'],
   ['Ctrl Z', '撤销'],
   ['Ctrl Shift Z', '重做'],
@@ -1026,7 +1109,7 @@ const SHORTCUTS: [string, string][] = [
   ['Ctrl Shift S', '另存为'],
   ['Ctrl C / V', '复制、粘贴到指针'],
   ['Ctrl Shift C', '复制选区为 PNG 图片'],
-  ['Ctrl B / I / U', '选中文字后加粗、斜体、下划线'],
+  ['Ctrl B / I / U', '切换加粗、斜体、下划线'],
   ['Ctrl D', '再制一份'],
   ['Alt 拖动', '拖出副本'],
   ['Ctrl G', '组合'],
@@ -1109,21 +1192,22 @@ export function HelpDialog() {
 
 export function VideoPreview() {
   const board = useBoard()
-  const item = board.items.find((entry) => entry.id === board.previewId && entry.type === 'video')
+  const item = previewMedia(board.items, board.previewId)
   useEffect(() => {
     if (board.previewId && !item) board.setPreview(null)
   }, [board.previewId, board.setPreview, item])
-  if (!item || item.type !== 'video') return null
+  if (!item) return null
   return createPortal(
     <div className="video-preview" onPointerDown={() => board.setPreview(null)}>
-      <div className="video-stage" role="dialog" aria-label="视频预览" onPointerDown={(event) => event.stopPropagation()}>
+      <div className="video-stage" role="dialog" aria-label={item.type === 'video' ? '视频预览' : '图片预览'} onPointerDown={(event) => event.stopPropagation()}>
         <header>
           <strong>{item.name || '视频'}</strong>
           <button type="button" onClick={() => board.setPreview(null)} aria-label="关闭预览">
             关闭
           </button>
         </header>
-        <video src={item.src} poster={item.poster} controls autoPlay playsInline />
+        {item.type === 'video' ? <video src={item.src} poster={item.poster} controls autoPlay playsInline />
+          : <img src={item.src} alt={item.name} />}
       </div>
     </div>,
     document.body,

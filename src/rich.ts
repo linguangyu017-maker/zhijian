@@ -1,4 +1,37 @@
-import type { Format, Run } from './types'
+import type { Format, Run, TextMark, TextMarks } from './types'
+
+export const markButtons = [
+  ['bold', 'B', '加粗'],
+  ['italic', 'I', '斜体'],
+  ['underline', 'U', '下划线'],
+] as const
+
+export function markShortcut(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>) {
+  if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey) return
+  return markButtons.find(([, letter]) => letter === event.key.toUpperCase())?.[0]
+}
+
+export function readMarks(value: unknown): TextMarks | undefined {
+  if (!value || typeof value !== 'object') return
+  const marks: TextMarks = {}
+  for (const [key] of markButtons) if ((value as TextMarks)[key] === true) marks[key] = true
+  return Object.keys(marks).length ? marks : undefined
+}
+
+export function markStyle(marks?: TextMarks | null, weight?: number) {
+  return {
+    fontWeight: marks?.bold ? 750 : weight,
+    fontStyle: marks?.italic ? 'italic' : undefined,
+    textDecoration: marks?.underline ? 'underline' : undefined,
+  }
+}
+
+export function setMark(format: Format | null | undefined, key: TextMark, enabled: boolean) {
+  const next = { ...format }
+  if (enabled) next[key] = true
+  else delete next[key]
+  return next
+}
 
 export function validLink(link: unknown) {
   if (typeof link !== 'string' || link.length > 2048) return
@@ -48,8 +81,8 @@ export function pack(styles: Format[]) {
   })
   return runs.length ? runs : undefined
 }
-export function rebase(text: string, next: string, runs?: Run[], cursor?: number) {
-  if (!runs?.length) return
+export function rebase(text: string, next: string, runs?: Run[], cursor?: number, typing?: Format) {
+  if (!runs?.length && !typing) return
   let start = 0,
     tail = 0
   while (start < Math.min(text.length, next.length, cursor ?? Infinity) && text[start] === next[start]) start++
@@ -59,7 +92,7 @@ export function rebase(text: string, next: string, runs?: Run[], cursor?: number
   styles.splice(
     start,
     text.length - tail - start,
-    ...Array(next.length - tail - start).fill(styles[start - 1] ?? styles[start] ?? {}),
+    ...Array(next.length - tail - start).fill(typing ?? styles[start - 1] ?? styles[start] ?? {}),
   )
   return pack(styles)
 }

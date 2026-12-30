@@ -1,5 +1,7 @@
 import { endpoints, padding } from '../flow'
 import { RichEditor } from './RichEditor'
+import { handleMarkShortcut } from './TextMarks'
+import { markStyle } from '../rich'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent } from 'react'
 import { useBoard } from '../context'
@@ -23,6 +25,8 @@ import {
   segmentsToPath,
   snapMove,
   tableCellAt,
+  tableDividerAt,
+  toLocal,
   unionBounds,
   worldToScreen,
 } from '../geometry'
@@ -32,12 +36,19 @@ import { addMindChild, addMindSibling, findMindNode, layoutMind, mindAnchor, min
 import { filesFromDrop } from '../images'
 import { rubBoard } from '../ink'
 import { cloneItems, createItem, dragRect, editableField, expandGroupIds, expandMoveIds, fitShapeFont, fitTextItem, minSize, nextZ, readEditable, resizeBox, rotateItem, tableCellFill, textForDrag, translateItem, withPathPoint, writeEditable, writeTableCell } from '../model'
-import type { ArrowItem, Camera, Handle, Item, Point, Rect, Tool } from '../types'
+import type { ArrowItem, Camera, CellTarget, Handle, Item, Point, Rect, Tool } from '../types'
+import { cellIndex, cellPreviewId, fillCells } from '../cellMedia'
+import { cellRange, sameCell, toggleCell } from '../cellSelection'
 import { penLook } from '../types'
 import { fontStack, GRID } from '../types'
 import { ItemView } from './ItemView'
+import { TableGuides } from './TableGuides'
+import { resizeTrack, tableLayout, type Divider } from '../tableLayout'
+import type { TableCell, TableItem } from '../types'
 
 type Gesture =
+  | { kind: 'cells'; table: TableItem; anchor: TableCell; end: TableCell; previous: TableCell[] }
+  | { kind: 'track'; table: TableItem; divider: Divider; origin: Point; start: Item[] }
   | { kind: 'pan'; sx: number; sy: number; panX: number; panY: number }
   | { kind: 'move'; origin: Point; ids: Set<string>; detach: Set<string>; start: Item[]; cloned?: boolean; moved?: boolean }
   | { kind: 'resize'; id: string; handle: Handle; origin: Point; start: Item[] }
@@ -102,7 +113,8 @@ function gripPoint(item: Item, items: Item[], cam: Camera): Point {
     const bounds = contentBounds(item, items)
     anchor = rotatePoint(worldToScreen(bounds.x + bounds.w / 2, bounds.y, cam), center, rot)
   }
-  return { x: anchor.x + ux * 22, y: anchor.y + uy * 22 }
+  const distance = item.type === 'table' ? 44 : 22
+  return { x: anchor.x + ux * distance, y: anchor.y + uy * distance }
 }
 
 function spunHandles(item: Item, items: Item[], cam: Camera) {
@@ -120,8 +132,10 @@ export function BoardCanvas() {
   const gesture = useRef<Gesture | null>(null)
   const [marquee, setMarquee] = useState<Rect | null>(null)
   const [dropping, setDropping] = useState(false)
+  const [dropCell, setDropCell] = useState<CellTarget>()
   const [eraserAt, setEraserAt] = useState<Point | null>(null)
   const [hoverId, setHoverId] = useState<string | null>(null)
+  const [hotDivider, setHotDivider] = useState<(Divider & { tableId: string }) | null>(null)
   const [guides, setGuides] = useState<SnapGuide[]>([])
   const [sizeTip, setSizeTip] = useState<{ left: number; top: number; label: string } | null>(null)
 
@@ -167,6 +181,24 @@ export function BoardCanvas() {
   function worldFrom(event: { clientX: number; clientY: number }) {
     const local = localPoint(event)
     return screenToWorld(local.x, local.y, board.cameraRef.current)
+  }
+
+  function tableTarget(point: Point, skip?: Set<string>) {
+    const table = hitTest(board.itemsRef.current, point, board.cameraRef.current.zoom, skip)
+    if (table?.type !== 'table') return
+    const cell = tableCellAt(table, point)
+    return { table, cell: { tableId: table.id, ...cell } }
+  }
+
+  function movingMedia(g: Extract<Gesture, { kind: 'move' }>, point: Point) {
+    if (!g.moved || g.ids.size !== 1) return
+    const source = g.start.find(item => g.ids.has(item.id))
+    if (!source || (source.type !== 'image' && source.type !== 'video') || source.locked || source.groupId) return
+    // Keep connected objects on the canvas so their arrows stay attached.
+    if (g.start.some(x => x.type === 'arrow' && (x.from?.id === source.id || x.to?.id === source.id))) return
+    const target = tableTarget(point, g.ids)
+    if (!target || target.table.locked || target.table.cellMedia[cellIndex(target.table, target.cell)]) return
+    return { ...target, source }
   }
 
   function setCursor(cursor: string) {
@@ -292,6 +324,23 @@ export function BoardCanvas() {
     }
 
     if (tool === 'select') {
+      const hit = hitTest(board.itemsRef.current, world, board.cameraRef.current.zoom)
+      const toggle = event.ctrlKey || event.metaKey
+      const current = board.selectionRef.current
+      const sameTable = current.length === 1 && current[0] === hit?.id
+      if (hit?.type === 'table' && !hit.locked && !hit.groupId && !event.altKey &&
+        (toggle || (event.shiftKey && (sameTable || !current.length)))) {
+        const previous = sameTable ? board.selectedCells : []
+        const end = tableCellAt(hit, world)
+        const anchor = previous[0] ?? end
+        const cells = event.shiftKey ? cellRange(anchor, end) : toggleCell(previous, end)
+        board.setSelection(cells.length ? [hit.id] : [])
+        board.setSelectedCells(cells)
+        setHotDivider(null)
+        if (event.shiftKey) gesture.current = { kind: 'cells', table: hit, anchor, end, previous }
+        setCursor('crosshair')
+        return
+      }
       const handle = hitHandle(local.x, local.y)
       if (handle?.kind === 'rotate') {
         const item = board.itemsRef.current.find((it) => it.id === handle.id)
@@ -313,8 +362,17 @@ export function BoardCanvas() {
         setCursor('crosshair')
         return
       }
-      const hit = hitTest(board.itemsRef.current, world, board.cameraRef.current.zoom)
       if (hit) {
+        const divider = !event.shiftKey && !event.altKey && tableDividerAt(hit, world, board.cameraRef.current.zoom)
+        if (hit.type === 'table' && divider) {
+          board.setSelection([hit.id])
+          board.setEditingCell(null)
+          board.beginGesture()
+          gesture.current = { kind: 'track', table: hit, divider, origin: toLocal(hit, world), start: board.itemsRef.current }
+          setHotDivider({ ...divider, tableId: hit.id })
+          setCursor(divider.axis + '-resize')
+          return
+        }
         const ids = pickFromHit(hit.id, event.shiftKey)
         board.setSelection(ids)
         board.selectionRef.current = ids
@@ -409,16 +467,41 @@ export function BoardCanvas() {
       if (active === 'select') {
         const handle = hitHandle(local.x, local.y)
         const hover = hitTest(board.itemsRef.current, world, board.cameraRef.current.zoom)
+        const pickingCells = hover?.type === 'table' && !hover.locked && !hover.groupId && !board.viewOnly &&
+          !event.altKey && (event.shiftKey || event.ctrlKey || event.metaKey)
+        const divider = hover && !board.viewOnly && !handle && !pickingCells && !event.shiftKey && !event.altKey && tableDividerAt(hover, world, board.cameraRef.current.zoom)
+        setHotDivider(divider ? { ...divider, tableId: hover.id } : null)
         setHoverId(hover && !board.selectionRef.current.includes(hover.id) ? hover.id : null)
-        if (handle?.kind === 'rotate') setCursor('grab')
+        if (pickingCells) setCursor('crosshair')
+        else if (handle?.kind === 'rotate') setCursor('grab')
         else if (handle?.kind === 'box') setCursor(CURSOR[handle.handle])
         else if (handle?.kind === 'arrow') setCursor('crosshair')
+        else if (divider) setCursor(divider.axis + '-resize')
         else if (hover) setCursor(hover.locked ? 'default' : 'move')
         else setCursor('default')
       } else {
         if (hoverId) setHoverId(null)
         setCursor(toolCursor())
       }
+      return
+    }
+    if (g.kind === 'cells') {
+      const end = tableCellAt(g.table, world)
+      if (!sameCell(end, g.end)) {
+        g.end = end
+        board.setSelectedCells(cellRange(g.anchor, end))
+      }
+      return
+    }
+    if (g.kind === 'track') {
+      const point = toLocal(g.table, world)
+      const column = g.divider.axis === 'col'
+      const delta = column ? point.x - g.origin.x : point.y - g.origin.y
+      const next = resizeTrack(g.table, g.divider, delta)
+      board.preview(g.start.map(item => item.id === next.id ? next : item))
+      const layout = tableLayout(next)
+      const size = (column ? layout.widths : layout.heights)[g.divider.index]
+      setSizeTip({ left: local.x + 16, top: local.y + 18, label: (column ? '列宽 ' : '行高 ') + Math.round(size) })
       return
     }
     if (g.kind === 'pan') {
@@ -435,6 +518,7 @@ export function BoardCanvas() {
       if (Math.hypot(dx, dy) > 2 / board.cameraRef.current.zoom) g.moved = true
       const moved = g.start.map((item) => (g.ids.has(item.id) ? translateItem(item, dx, dy, g.detach.has(item.id), g.start) : item))
       const moving = moved.filter((item) => g.ids.has(item.id))
+      setDropCell(movingMedia(g, world)?.cell)
       const others = g.start.filter((item) => !g.ids.has(item.id)).map((item) => itemBounds(item, g.start))
       if (moving.length) {
         const snap = snapMove(unionBounds(moving), others, board.cameraRef.current.zoom)
@@ -570,15 +654,24 @@ export function BoardCanvas() {
     }
   }
 
-  function onPointerUp() {
+  function onPointerUp(event: ReactPointerEvent<HTMLDivElement>) {
     const g = gesture.current
     gesture.current = null
     setMarquee(null)
     setGuides([])
     setSizeTip(null)
+    setDropCell(undefined)
     setCursor(toolCursor())
     if (!g) return
     if (g.kind === 'pan') return
+    if (g.kind === 'cells') {
+      if (event.type === 'pointercancel') board.setSelectedCells(g.previous)
+      return
+    }
+    if (g.kind === 'track') {
+      setHotDivider(null)
+      if (event.type === 'pointercancel') board.preview(g.start)
+    }
     if (g.kind === 'marquee') {
       const rect = normalizeRect(g.origin.x, g.origin.y, g.current.x, g.current.y)
       const zoom = board.cameraRef.current.zoom
@@ -593,6 +686,17 @@ export function BoardCanvas() {
     }
     if (g.kind === 'move' && g.cloned && !g.moved) {
       board.preview(board.itemsRef.current.map((item) => (g.ids.has(item.id) ? translateItem(item, 28, 28, g.detach.has(item.id), board.itemsRef.current) : item)))
+    }
+    if (g.kind === 'move' && event.type === 'pointerup') {
+      const drop = movingMedia(g, worldFrom(event))
+      if (drop) {
+        const { table, cell, source } = drop
+        const result = fillCells(table, cell, [source])
+        board.preview(board.itemsRef.current.filter(item => item.id !== source.id)
+          .map(item => item.id === table.id ? result.table : item))
+        board.setSelection([table.id])
+        board.setEditingCell({ row: cell.row, col: cell.col })
+      }
     }
     if (g.kind === 'draw') {
       finishDraw(g)
@@ -612,15 +716,24 @@ export function BoardCanvas() {
   function onDoubleClick(event: ReactMouseEvent<HTMLDivElement>) {
     const target = event.target as HTMLElement
     if (target.closest('.editor, .notion-link')) return
+    const world = worldFrom(event)
+    const hit = hitTest(board.itemsRef.current, world, board.cameraRef.current.zoom)
+    if (hit?.type === 'table') {
+      if (event.shiftKey || event.ctrlKey || event.metaKey) return
+      const cell = tableCellAt(hit, world)
+      const index = cellIndex(hit, cell)
+      const layout = tableLayout(hit)
+      const fraction = (toLocal(hit, world).x - hit.x - layout.x[cell.col]) / layout.widths[cell.col]
+      if (hit.cellMedia[index] && (board.viewOnly || hit.locked || !hit.cells[index] || fraction < 0.45)) {
+        board.setPreview(cellPreviewId(hit, index))
+        return
+      }
+    }
     if (board.viewOnly) {
-      const world = worldFrom(event)
-      const hit = hitTest(board.itemsRef.current, world, board.cameraRef.current.zoom)
       if (hit?.type === 'video') board.setPreview(hit.id)
       return
     }
-    const world = worldFrom(event)
     rememberWorld(world)
-    const hit = hitTest(board.itemsRef.current, world, board.cameraRef.current.zoom)
     if (hit?.locked) {
       board.setSelection([...expandGroupIds(board.itemsRef.current, [hit.id])])
       board.toast('先解锁，再编辑')
@@ -669,6 +782,10 @@ export function BoardCanvas() {
       board.setSelection(ids)
       board.selectionRef.current = ids
     }
+    const cell = hit?.type === 'table' && board.selectionRef.current.length === 1 ? tableCellAt(hit, world) : null
+    if (!cell || !hit || !board.selection.includes(hit.id) || !board.selectedCells.some(c => sameCell(c, cell))) {
+      board.setEditingCell(cell)
+    }
     board.setMenu({ x: event.clientX, y: event.clientY })
   }
 
@@ -678,11 +795,16 @@ export function BoardCanvas() {
     if (!types.includes('application/x-zhijian-notion') && !types.includes('Files')) return
     event.preventDefault()
     event.dataTransfer.dropEffect = 'copy'
+    if (types.includes('Files')) {
+      const target = tableTarget(worldFrom(event))
+      setDropCell(target?.table.locked ? undefined : target?.cell)
+    }
     setDropping(true)
   }
 
   function onDrop(event: ReactDragEvent<HTMLDivElement>) {
     setDropping(false)
+    setDropCell(undefined)
     if (board.viewOnly) return
     const raw = event.dataTransfer.getData('application/x-zhijian-notion')
     if (raw) {
@@ -698,7 +820,8 @@ export function BoardCanvas() {
     const images = filesFromDrop(event.dataTransfer)
     if (images.length) {
       event.preventDefault()
-      void board.placeImages(images, worldFrom(event))
+      const point = worldFrom(event)
+      void board.placeImages(images, point, tableTarget(point)?.cell)
       return
     }
     const boardFile = [...event.dataTransfer.files].some((file) => /\.json$/i.test(file.name))
@@ -730,13 +853,14 @@ export function BoardCanvas() {
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
       onPointerLeave={() => {
+        if (!gesture.current) setHotDivider(null)
         setEraserAt(null)
         setHoverId(null)
       }}
       onDoubleClick={onDoubleClick}
       onContextMenu={onContextMenu}
       onDragOver={onDragOver}
-      onDragLeave={() => setDropping(false)}
+      onDragLeave={() => { setDropping(false); setDropCell(undefined) }}
       onDrop={onDrop}
     >
       <div className="world" style={{ transform: `translate(${camera.panX}px, ${camera.panY}px) scale(${camera.zoom})` }}>
@@ -775,7 +899,8 @@ export function BoardCanvas() {
               )
             }
             const activeCell = item.type === 'table' && (item.id === board.editingId || board.selection.includes(item.id)) ? board.editingCell : null
-            return <ItemView key={item.id} item={item} editing={item.id === board.editingId} cell={activeCell} selected={board.selection.includes(item.id)} />
+            return <ItemView key={item.id} item={item} editing={item.id === board.editingId} cell={activeCell}
+              dropCell={dropCell?.tableId === item.id ? dropCell : undefined} selected={board.selection.includes(item.id)} />
           })}
       </div>
       <div className="vignette" />
@@ -911,6 +1036,8 @@ export function BoardCanvas() {
             return <circle key={which} cx={point.x} cy={point.y} r="5.5" fill="#fff" stroke="#C44832" strokeWidth="1.5" />
           })}
       </svg>
+      {single?.type === 'table' && !single.locked && !single.groupId && !board.viewOnly && board.tool === 'select' && !board.space &&
+        <TableGuides table={single} active={hotDivider?.tableId === single.id ? hotDivider : null} />}
       {editing && editableField(editing) && <BoardEditor item={editing} camera={camera} />}
       {sizeTip && (
         <div className="size-tip" style={{ left: sizeTip.left, top: sizeTip.top }}>
@@ -1015,6 +1142,10 @@ function BoardEditor({ item, camera }: { item: Item; camera: Camera }) {
       onPointerDown={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
         event.stopPropagation()
+        if (!event.nativeEvent.isComposing && (item.type === 'table' || item.type === 'mind') && handleMarkShortcut(board, event)) {
+          event.preventDefault()
+          return
+        }
         if (item.type === 'mind' && nodeId) {
           const current = mindNow()
           if (event.key === 'Tab' && current) {
@@ -1102,7 +1233,7 @@ function mindEditorStyle(item: Extract<Item, { type: 'mind' }>, camera: Camera, 
     height: box.h * zoom,
     fontSize: item.fontSize * zoom,
     fontFamily: fontStack(item.fontFamily),
-    fontWeight: root ? 650 : 500,
+    ...markStyle(findMindNode(item.root, nodeId)?.marks, root ? 650 : 500),
     lineHeight: 1.3,
     textAlign: 'center',
     color: root ? contrastInk(item.fill) : '#221E1A',
@@ -1120,12 +1251,11 @@ function mindEditorStyle(item: Extract<Item, { type: 'mind' }>, camera: Camera, 
 function tableEditorStyle(item: Extract<Item, { type: 'table' }>, camera: Camera, cell: { row: number; col: number }, paper: string): CSSProperties {
   const zoom = camera.zoom
   const rule = 1.5
-  const innerW = item.w - rule
-  const innerH = item.h - rule
-  const cw = innerW / item.cols
-  const ch = innerH / item.rows
-  const x = item.x + rule + cell.col * cw
-  const y = item.y + rule + cell.row * ch
+  const layout = tableLayout(item)
+  const cw = layout.widths[cell.col]
+  const ch = layout.heights[cell.row]
+  const x = item.x + layout.x[cell.col]
+  const y = item.y + layout.y[cell.row]
   const screen = worldToScreen(x, y, camera)
   const center = worldToScreen(item.x + item.w / 2, item.y + item.h / 2, camera)
   const fill = tableCellFill(item, cell.row * item.cols + cell.col)
@@ -1138,7 +1268,7 @@ function tableEditorStyle(item: Extract<Item, { type: 'table' }>, camera: Camera
     height: Math.max(8, (ch - rule) * zoom),
     fontSize: item.fontSize * zoom,
     fontFamily: fontStack(item.fontFamily),
-    fontWeight: cell.row === 0 ? 650 : 500,
+    ...markStyle(item.cellMarks?.[cellIndex(item, cell)], cell.row === 0 ? 650 : 500),
     lineHeight: 1.35,
     color: fill ? contrastInk(fill) : ink,
     background: fill || (cell.row === 0 ? wash : 'transparent'),

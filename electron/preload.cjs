@@ -3,7 +3,7 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron')
 contextBridge.exposeInMainWorld('zhijian', {
   pickSave: (name) => ipcRenderer.invoke('file:pick-save', name),
   pickOpen: () => ipcRenderer.invoke('file:pick-open'),
-  readPath: (filePath) => ipcRenderer.invoke('file:read', filePath),
+  readPath: (filePath, previewOnly = false) => ipcRenderer.invoke('file:read', filePath, previewOnly),
   pathForFile: (file) => {
     try {
       return webUtils.getPathForFile(file) || ''

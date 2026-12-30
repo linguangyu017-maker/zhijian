@@ -1,4 +1,5 @@
 import type { CSSProperties } from 'react'
+import { tableLayout } from '../tableLayout'
 import { useBoard } from '../context'
 import { contrastInk, inkOn } from '../geometry'
 import { tableCellFill } from '../model'
@@ -30,7 +31,8 @@ function placed(item: Item): CSSProperties {
 
 import { figurePath, padding } from '../flow'
 import { RichText } from './RichEditor'
-export function ItemView({ item, editing, cell, selected }: { item: Item; editing: boolean; cell?: TableCell | null; selected?: boolean }) {
+import { markStyle } from '../rich'
+export function ItemView({ item, editing, cell, selected, dropCell }: { item: Item; editing: boolean; cell?: TableCell | null; selected?: boolean; dropCell?: TableCell }) {
   const board = useBoard()
   if (item.type === 'arrow' || item.type === 'path') return null
   const style = placed(item)
@@ -77,6 +79,9 @@ export function ItemView({ item, editing, cell, selected }: { item: Item; editin
     )
   }
   if (item.type === 'table') {
+    const layout = tableLayout(item)
+    const range = selected && board.selectedCells.length > 1
+      ? new Set(board.selectedCells.map(c => c.row * item.cols + c.col)) : null
     const ink = inkOn(item.fill, board.background)
     const wash = ink === '#221E1A' ? 'rgba(34, 30, 26, 0.07)' : 'rgba(251, 248, 243, 0.14)'
     return (
@@ -87,8 +92,8 @@ export function ItemView({ item, editing, cell, selected }: { item: Item; editin
           background: item.fill === 'transparent' ? 'transparent' : item.fill,
           borderColor: item.stroke,
           color: ink,
-          gridTemplateColumns: `repeat(${item.cols}, minmax(0, 1fr))`,
-          gridTemplateRows: `repeat(${item.rows}, minmax(0, 1fr))`,
+          gridTemplateColumns: layout.widths.map(w => w + 'px').join(' '),
+          gridTemplateRows: layout.heights.map(h => h + 'px').join(' '),
           fontSize: item.fontSize,
           fontFamily: fontStack(item.fontFamily),
         }}
@@ -99,10 +104,12 @@ export function ItemView({ item, editing, cell, selected }: { item: Item; editin
           const hidden = editing && cell?.row === row && cell.col === col
           const custom = tableCellFill(item, index)
           const active = !!cell && cell.row === row && cell.col === col
+          const media = item.cellMedia[index]
+          const dropping = dropCell?.row === row && dropCell.col === col
           return (
             <div
               key={index}
-              className={`table-cell ${row === 0 ? 'head' : ''} ${active ? 'on' : ''}`}
+              className={`table-cell ${row === 0 ? 'head' : ''} ${active ? 'on' : ''} ${range?.has(index) ? 'in-range' : ''} ${dropping ? 'drop-cell' : ''}`}
               style={{
                 ...alignBox(item.alignX, item.alignY),
                 borderColor: item.stroke,
@@ -110,7 +117,13 @@ export function ItemView({ item, editing, cell, selected }: { item: Item; editin
                 color: custom ? contrastInk(custom) : undefined,
               }}
             >
-              <span className={hidden ? 'hidden' : ''}>{item.cells[index] ?? ''}</span>
+              {!hidden && media && (
+                <div className="cell-media" style={{ right: item.cells[index] ? '56%' : 3 }}>
+                  <img src={media.type === 'video' ? media.poster : media.src} alt={media.name} draggable={false} />
+                  {media.type === 'video' && <span className="cell-play">▶</span>}
+                </div>
+              )}
+              <span className={hidden ? 'hidden' : ''} style={{ ...markStyle(item.cellMarks?.[index]), marginLeft: media ? '45%' : undefined }}>{item.cells[index] ?? ''}</span>
             </div>
           )
         })}
@@ -209,6 +222,7 @@ function MindView({ item, editing, selected, style }: { item: MindItem; editing:
                 fontSize: item.fontSize,
                 fontFamily: fontStack(item.fontFamily),
                 background: root ? item.fill : '#FBF8F3',
+                ...markStyle(node?.marks),
                 color: node?.text.trim() ? (root ? ink : '#221E1A') : root && ink !== '#221E1A' ? 'rgba(247,244,238,0.62)' : 'rgba(34,30,26,0.38)',
                 borderColor: item.stroke,
               }}

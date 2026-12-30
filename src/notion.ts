@@ -223,13 +223,15 @@ function flattenMind(node: MindNode, mark: string): Block[] {
 }
 
 function tableBlock(item: Extract<Item, { type: 'table' }>): Block | null {
-  if (!item.cells.some((cell) => cell.trim())) return null
+  if (!item.cells.some((cell) => cell.trim()) && !item.cellMedia.some(Boolean)) return null
   const children = Array.from({ length: item.rows }, (_, row) => ({
     object: 'block',
     type: 'table_row',
     table_row: {
       cells: Array.from({ length: item.cols }, (_, col) => {
-        const text = item.cells[row * item.cols + col]?.trim() ?? ''
+        const index = row * item.cols + col
+        const media = item.cellMedia[index]
+        const text = [item.cells[index]?.trim(), media?.name].filter(Boolean).join(' · ')
         return text ? rt(text) : []
       }),
     },

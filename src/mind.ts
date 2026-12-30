@@ -1,4 +1,5 @@
 import { toLocal } from './geometry'
+import { readMarks } from './rich'
 import type { FontId, MindItem, MindNode, MindSide, Point } from './types'
 import { fontStack } from './types'
 
@@ -47,12 +48,12 @@ export function mindLabel(text: string, depth: number) {
 
 let mindMeasure: CanvasRenderingContext2D | null = null
 
-function measure(text: string, fontSize: number, depth: number, font: string) {
-  const label = mindLabel(text, depth)
+function measure(node: MindNode, fontSize: number, depth: number, font: string) {
+  const label = mindLabel(node.text, depth)
   let width = 0
   if (!mindMeasure && typeof document !== 'undefined') mindMeasure = document.createElement('canvas').getContext('2d')
   if (mindMeasure) {
-    mindMeasure.font = `${depth === 0 ? 650 : 500} ${fontSize}px ${font}`
+    mindMeasure.font = `${node.marks?.italic ? 'italic ' : ''}${node.marks?.bold ? 750 : depth === 0 ? 650 : 500} ${fontSize}px ${font}`
     width = mindMeasure.measureText(label).width
   } else {
     for (const ch of label) width += ch.charCodeAt(0) > 255 ? fontSize : fontSize * 0.56
@@ -64,7 +65,7 @@ function measure(text: string, fontSize: number, depth: number, font: string) {
 }
 
 function layoutNode(node: MindNode, fontSize: number, side: MindSide, depth: number, font: string): Laid {
-  const size = measure(node.text, fontSize, depth, font)
+  const size = measure(node, fontSize, depth, font)
   const kids = depth >= MIND_MAX_DEPTH ? [] : node.children
   if (!kids.length) {
     return { w: size.w, h: size.h, boxes: [{ id: node.id, x: 0, y: 0, ...size, side, depth }] }
@@ -85,7 +86,7 @@ function layoutNode(node: MindNode, fontSize: number, side: MindSide, depth: num
 }
 
 export function layoutMind(root: MindNode, fontSize: number, font = '"Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif') {
-  const size = measure(root.text, fontSize, 0, font)
+  const size = measure(root, fontSize, 0, font)
   const right = root.children.filter((child) => child.side !== 'left').map((child) => layoutNode(child, fontSize, 'right', 1, font))
   const left = root.children.filter((child) => child.side === 'left').map((child) => layoutNode(child, fontSize, 'left', 1, font))
   const stackH = (list: Laid[]) => (list.length ? list.reduce((sum, kid) => sum + kid.h, 0) + GAP_Y * (list.length - 1) : 0)
@@ -306,7 +307,7 @@ function readNode(raw: unknown, depth: number): MindNode | null {
   const side = record.side === 'left' || record.side === 'right' ? record.side : undefined
   const source = depth >= MIND_MAX_DEPTH || !Array.isArray(record.children) ? [] : record.children
   const children = source.map((child) => readNode(child, depth + 1)).filter((child): child is MindNode => !!child).slice(0, 24)
-  return { id, text, children, ...(side && depth > 0 ? { side } : {}) }
+  return { id, text, children, marks: readMarks(record.marks), ...(side && depth > 0 ? { side } : {}) }
 }
 
 export function mindNodeAt(item: MindItem, point: Point) {
