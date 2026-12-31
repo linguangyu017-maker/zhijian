@@ -1,5 +1,13 @@
 import type { TableCell, TableItem } from './types'
 import { cellIndex } from './cellMedia'
+import type { TableAxis } from './tableLayout'
+
+export function fullTracks(table: TableItem, cells: TableCell[], axis: TableAxis) {
+  const size = axis === 'col' ? table.rows : table.cols
+  const counts = new Map<number, number>()
+  for (const cell of cells) counts.set(cell[axis], (counts.get(cell[axis]) ?? 0) + 1)
+  return [...counts.keys()].filter(i => counts.get(i) === size)
+}
 
 export function sameCell(a: TableCell, b: TableCell) {
   return a.row === b.row && a.col === b.col

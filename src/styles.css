@@ -28,9 +28,9 @@ button:focus-visible, input:focus-visible, a:focus-visible {
   overflow: hidden;
   touch-action: none;
   background-color: #e4dfd4;
-  background-image: radial-gradient(circle, rgba(70, 55, 40, 0.42) 1.15px, transparent 1.25px);
   cursor: default;
 }
+.board-grid { position: absolute; pointer-events: none; will-change: transform; }
 .viewport.dropping { box-shadow: inset 0 0 0 2px #c44832; }
 .world { position: absolute; top: 0; left: 0; transform-origin: 0 0; z-index: 1; pointer-events: none; }
 .item { position: absolute; pointer-events: none; }
@@ -246,6 +246,25 @@ button:focus-visible, input:focus-visible, a:focus-visible {
   pointer-events: none;
 }
 .table-guides { position: absolute; z-index: 4; pointer-events: none; --guide: #386bff; }
+.table-header {
+  position: absolute;
+  pointer-events: auto;
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+.header-col { bottom: calc(100% + 6px); height: 14px; cursor: s-resize; }
+.header-row { right: calc(100% + 6px); width: 14px; cursor: e-resize; }
+.table-header::before {
+  content: '';
+  position: absolute;
+  inset: 2px 1px;
+  border-radius: 3px;
+  background: #8791a23d;
+}
+.header-row::before { inset: 1px 2px; }
+.table-header:hover::before, .table-header:focus-visible::before { background: #386bff80; }
+.table-header[aria-pressed="true"]::before { background: var(--guide); }
 .table-guide { position: absolute; }
 .table-guide.guide-col { width: 2px; margin-left: -1px; height: 100%; top: 0; }
 .table-guide.guide-row { height: 2px; margin-top: -1px; width: 100%; left: 0; }
@@ -685,7 +704,7 @@ button:focus-visible, input:focus-visible, a:focus-visible {
 }
 .selection-bar:has(.cell-insert) {
   width: max-content;
-  gap: 2px;
+  gap: 1px;
   height: auto;
   min-height: 46px;
   padding: 5px 8px;
@@ -697,6 +716,8 @@ button:focus-visible, input:focus-visible, a:focus-visible {
 .selection-bar:has(.cell-insert) .font-size button { width: 22px; }
 .selection-bar:has(.cell-insert) .rule { margin: 0 2px; }
 .selection-bar:has(.cell-insert) .table-count { min-width: 32px; }
+.selection-bar .delete-track { color: #b43d29; }
+.selection-bar:has(.cell-count) { width: max-content; }
 @media (max-width: 1290px) {
   .selection-bar:has(.cell-insert) { max-width: min(710px, calc(100% - 100px)); }
 }

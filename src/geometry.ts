@@ -30,9 +30,32 @@ export function boundsOfPoints(points: Point[]): Rect {
   return { x: minX, y: minY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY) }
 }
 
+// Each edit produces a new items array. Reuse its order and connection lookup
+// while the camera, hover position or selection changes.
+const itemOrder = new WeakMap<Item[], readonly Item[]>()
+const itemLookup = new WeakMap<Item[], Map<string, Item>>()
+
+export function orderedItems(items: Item[]) {
+  let ordered = itemOrder.get(items)
+  if (!ordered) {
+    ordered = [...items].sort((a, b) => a.z - b.z)
+    itemOrder.set(items, ordered)
+  }
+  return ordered
+}
+
+function lookup(items: Item[], id: string) {
+  let index = itemLookup.get(items)
+  if (!index) {
+    index = new Map(items.map(item => [item.id, item]))
+    itemLookup.set(items, index)
+  }
+  return index.get(id)
+}
+
 export function resolveEnds(arrow: ArrowItem, items: Item[]): { a: Point; b: Point } {
-  const fromItem = arrow.from ? items.find((it) => it.id === arrow.from?.id) : undefined
-  const toItem = arrow.to ? items.find((it) => it.id === arrow.to?.id) : undefined
+  const fromItem = arrow.from ? lookup(items, arrow.from.id) : undefined
+  const toItem = arrow.to ? lookup(items, arrow.to.id) : undefined
   return {
     a: fromItem && arrow.from ? anchorPoint(fromItem, arrow.from.side) : { x: arrow.x, y: arrow.y },
     b: toItem && arrow.to ? anchorPoint(toItem, arrow.to.side) : { x: arrow.x2, y: arrow.y2 },
@@ -291,8 +314,9 @@ export function tableDividerAt(item: Item, point: Point, zoom: number): Divider 
 
 export function hitTest(items: Item[], p: Point, zoom: number, skip?: Set<string>): Item | null {
   const slack = 8 / zoom
-  const ordered = [...items].sort((a, b) => b.z - a.z)
-  for (const item of ordered) {
+  const ordered = orderedItems(items)
+  for (let i = ordered.length - 1; i >= 0; i--) {
+    const item = ordered[i]
     if (skip?.has(item.id)) continue
     if (hits(item, p, slack, items)) return item
   }

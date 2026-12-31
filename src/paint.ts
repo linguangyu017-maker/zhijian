@@ -300,14 +300,14 @@ function drawItem(ctx: CanvasRenderingContext2D, item: Item, items: Item[], pape
     return
   }
   if (item.type === 'image') {
-    const live = [...document.querySelectorAll('img')].find((img) => img.src === item.src && img.complete && img.naturalWidth)
-    const img = live ?? cachedImage(item.src)
+    // waitForMedia has already loaded these. Scanning every DOM image for
+    // each item repeatedly materializes large data URLs on the main thread.
+    const img = cachedImage(item.src)
     if (img.complete && img.naturalWidth) ctx.drawImage(img, item.x, item.y, item.w, item.h)
     return
   }
   if (item.type === 'video') {
-    const live = [...document.querySelectorAll('img')].find((img) => img.src === item.poster && img.complete && img.naturalWidth)
-    const img = live ?? cachedImage(item.poster)
+    const img = cachedImage(item.poster)
     if (img.complete && img.naturalWidth) ctx.drawImage(img, item.x, item.y, item.w, item.h)
     const radius = Math.max(10, Math.min(item.w, item.h) * 0.12)
     const cx = item.x + item.w / 2

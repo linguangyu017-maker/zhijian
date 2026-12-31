@@ -266,6 +266,45 @@ async function scenario() {
   await until(()=>$('.menu')?.textContent.includes('清空所选 5 格内容'),'cell context menu')
   await key('Escape')
   expectCells(3,5,6,9,10)
+  const header = async (axis, i, extend=false) => {
+    const el=all('.header-'+axis)[i]
+    const rect=el.getBoundingClientRect()
+    if(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)!==el) throw Error('blocked header '+axis+i)
+    el.dispatchEvent(new MouseEvent('click',{bubbles:true,shiftKey:extend}))
+    await wait(90)
+    if(el.getAttribute('aria-pressed')!=='true') throw Error('missing header highlight')
+  }
+  await header('col',1)
+  expectCells(1,5,9,13)
+  await click('删除第 2 列')
+  if(all('.table-cell').length!==12 || box(0).width!==200 || box(1).width!==290 ||
+    media(7)?.alt!=='motion.webm' || !styled(8) || all('.table-cell').some(c=>c.textContent.includes('新增内容'))) throw Error('delete middle column')
+  await header('row',1)
+  expectCells(3,4,5)
+  await click('删除第 2 行')
+  if(all('.table-cell').length!==9 || box(0).height!==100 || box(3).height!==140 ||
+    !media(3) || media(4)?.alt!=='motion.webm' || !styled(5) || !media(6)) throw Error('delete middle row')
+  await key('z',true)
+  await key('z',true)
+  if(all('.table-cell').length!==16 || !all('.table-cell')[5].textContent.includes('新增内容')) throw Error('undo track deletion')
+  await key('z',true,true)
+  if(all('.table-cell').length!==12 || !styled(8)) throw Error('redo track deletion')
+  await key('z',true)
+  await header('row',1)
+  await header('row',2,true)
+  expectCells(4,5,6,7,8,9,10,11)
+  await click('删除所选 2 行')
+  if(all('.table-cell').length!==8 || media(4)?.alt!=='motion.webm') throw Error('delete selected rows')
+  await key('z',true)
+  await pick(5)
+  $('.viewport').dispatchEvent(new MouseEvent('contextmenu',{clientX:box(10).left+20,clientY:box(10).top+20,bubbles:true,cancelable:true}))
+  await until(()=>$('.menu')?.textContent.includes('删除第 3 行'),'target right-clicked cell')
+  await click('删除第 3 列')
+  if($('.menu') || all('.table-cell').length!==12 || !styled(8) || !all('.table-cell')[4].textContent.includes('新增内容')) throw Error('context delete column')
+  await key('z',true)
+  await header('col',2)
+  expectCells(2,6,10,14)
+  if($('.selection-bar .delete-track')?.textContent!=='删除第 3 列') throw Error('column toolbar')
   await wait(500)
   return [movie.size,png.width,png.height]
 }
@@ -296,6 +335,6 @@ app.whenReady().then(async()=>{
       cells[11].lastElementChild.style.fontStyle==='italic' && cells[10].querySelector('.cell-play') &&
       document.querySelectorAll('.table-cell img').length===4 && document.querySelectorAll('.cell-play').length===2
   })()`))throw Error('reload')
-  console.log('Table media, drag sizing, middle insertion, multi-selection, batch formats, clear, undo, PNG and reload passed')
+  console.log('Table media, drag sizing, middle insertion/deletion, range deletion, context menu, multi-selection, batch formats, clear, undo, PNG and reload passed')
   app.exit(0)
 }).catch(e=>{console.error(e);app.exit(1)})

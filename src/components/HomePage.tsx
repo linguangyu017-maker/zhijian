@@ -129,7 +129,7 @@ function LibrarySection({
             <article key={entry.id} className="home-card">
               <button type="button" className="home-card-open" title={entry.path ?? entry.name} onClick={() => onOpen(entry)}>
                 <span className="home-swatch" style={{ background: entry.background }}>
-                  {entry.thumb ? <img src={entry.thumb} alt="" /> : null}
+                  {entry.thumb ? <img src={entry.thumb} loading="lazy" decoding="async" alt="" /> : null}
                 </span>
                 <strong>{entry.name}</strong>
                 {entry.path && <span dir="rtl" style={{ textAlign: 'left', minWidth: 0 }}>{entry.path}</span>}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SetStateAction } from 'react'
 import { BoardCanvas } from './components/BoardCanvas'
 import { HomePage } from './components/HomePage'
@@ -11,7 +11,6 @@ import { clamp, defaultTextColor, fitCamera, screenToWorld } from './geometry'
 import {
   alignObjects,
   applyStyle,
-  cloneData,
   cloneItems,
   copyTableCells,
   distributeObjects,
@@ -26,7 +25,11 @@ import {
   parseBoard,
   pasteShift,
   sameItems,
+  sameBoard,
+  serializeBoard,
+  type BoardFile,
   saveBoard,
+  saveView,
   seedItems,
   toggleLocked,
   translateItem,
@@ -63,12 +66,13 @@ function rememberHistory(past: Item[][], before: Item[], after: Item[]) {
 }
 
 export function App() {
+  const [library, setLibrary] = useState<LibraryEntry[]>(listLibrary)
   const [boot] = useState(() => {
     const sessionId = boardSessionId()
     const fresh = isFreshBoard()
     const saved = loadBoard(sessionId, !fresh)
     if (saved) return { sessionId, ...saved }
-    if (fresh || listLibrary().length) {
+    if (fresh || library.length) {
       return {
         sessionId,
         name: '未命名',
@@ -109,7 +113,6 @@ export function App() {
   const viewOnlyRef = useRef(viewOnly)
   viewOnlyRef.current = viewOnly
   const [homeOpen, setHomeOpen] = useState(() => startsOnHome())
-  const [library, setLibrary] = useState<LibraryEntry[]>(() => listLibrary())
   const homeOpenRef = useRef(homeOpen)
   homeOpenRef.current = homeOpen
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
@@ -117,7 +120,7 @@ export function App() {
   const [message, setMessage] = useState<string | null>(null)
   const [prefs, setPrefs] = useState<Prefs>(() => ({ ...DEFAULT_PREFS, textColor: defaultTextColor(boot.background) }))
   const [filePath, setFilePath] = useState<string | null>(null)
-  const [savedText, setSavedText] = useState(() => boardText(boot.name, boot.items, boot.camera, boot.background, boot.dots))
+  const [savedBoard, setSavedBoard] = useState<BoardFile>(boot)
 
   const itemsRef = useRef(items)
   const selectionRef = useRef(selection)
@@ -141,7 +144,8 @@ export function App() {
   const sessionIdRef = useRef(boot.sessionId)
   const opening = useRef(false)
   const closing = useRef<Promise<boolean> | null>(null)
-  const savedTextRef = useRef(savedText)
+  const savedBoardRef = useRef(savedBoard)
+  const lastCache = useRef<{ session: string; name: string; items: Item[]; background: string; dots: boolean; stored: boolean } | null>(null)
   const dirtyRef = useRef(false)
   const live = useRef<BoardApi>(null!)
 
@@ -155,9 +159,15 @@ export function App() {
   nameRef.current = name
   selectionRef.current = selection
   filePathRef.current = filePath
-  savedTextRef.current = savedText
-  const currentText = boardText(name, items, camera, background, dots)
-  const dirty = currentText !== savedText
+  const snapshot = useCallback((title: string): BoardFile => ({
+    name: title, items: itemsRef.current, camera: cameraRef.current, background: backgroundRef.current, dots: dotsRef.current,
+  }), [])
+  const markSaved = useCallback((board: BoardFile) => {
+    savedBoardRef.current = board
+    setSavedBoard(board)
+  }, [])
+  const dirty = useMemo(() => !sameBoard({ name, items, camera, background, dots }, savedBoard),
+    [name, items, camera, background, dots, savedBoard])
   dirtyRef.current = dirty
 
   const bump = () => setEpoch((value) => value + 1)
@@ -237,7 +247,9 @@ export function App() {
   const silent = preview
 
   const beginGesture = useCallback(() => {
-    if (!gestureBase.current) gestureBase.current = cloneData(itemsRef.current)
+    // All board edits replace changed items. Keep previous versions by reference,
+    // so a pointer press does not copy every image and video into history.
+    if (!gestureBase.current) gestureBase.current = itemsRef.current
   }, [])
 
   const commitGesture = useCallback(() => {
@@ -252,7 +264,7 @@ export function App() {
 
   const beginEdit = useCallback(() => {
     if (viewOnlyRef.current) return
-    if (!editBase.current) editBase.current = cloneData(itemsRef.current)
+    if (!editBase.current) editBase.current = itemsRef.current
   }, [])
 
   const commitEdit = useCallback(() => {
@@ -278,7 +290,7 @@ export function App() {
       gestureBase.current = null
       changed = rememberHistory(past.current, base, itemsRef.current) || changed
     }
-    const prev = cloneData(itemsRef.current)
+    const prev = itemsRef.current
     itemsRef.current = next
     setItems(next)
     changed = rememberHistory(past.current, prev, next) || changed
@@ -294,7 +306,7 @@ export function App() {
     if (editBase.current) commitEdit()
     const prev = past.current.pop()
     if (!prev) return
-    future.current.push(cloneData(itemsRef.current))
+    future.current.push(itemsRef.current)
     itemsRef.current = prev
     setItems(prev)
     setSelection((ids) => ids.filter((id) => prev.some((item) => item.id === id)))
@@ -305,7 +317,7 @@ export function App() {
     if (viewOnlyRef.current) return
     const next = future.current.pop()
     if (!next) return
-    past.current.push(cloneData(itemsRef.current))
+    past.current.push(itemsRef.current)
     itemsRef.current = next
     setItems(next)
     setSelection((ids) => ids.filter((id) => next.some((item) => item.id === id)))
@@ -374,7 +386,7 @@ export function App() {
     const members = expandGroupIds(itemsRef.current, selectionRef.current)
     const picked = copySource().filter((item) => members.has(item.id))
     if (!picked.length) return
-    clipboard.current = cloneData(picked)
+    clipboard.current = picked
     void navigator.clipboard.writeText(' ').catch(() => {})
     toast('已复制')
   }, [toast])
@@ -618,12 +630,11 @@ export function App() {
       setEditingId(null)
       setEditingCell(null)
       setFilePath(path)
-      savedTextRef.current = boardText(displayName, board.items, board.camera, board.background, board.dots)
-      setSavedText(savedTextRef.current)
+      markSaved({ ...board, name: displayName })
       dirtyRef.current = false
       bump()
     },
-    [setCamera, setEditingCell, setEditingId, setSelection],
+    [markSaved, setCamera, setEditingCell, setEditingId, setSelection],
   )
 
   const saveFile = useCallback(
@@ -639,7 +650,8 @@ export function App() {
           }
           const syncTitle = pickedPath || saveAs
           const title = syncTitle ? boardNameFromPath(target) : nameRef.current.trim() || '未命名'
-          const text = boardText(title, itemsRef.current, cameraRef.current, backgroundRef.current, dotsRef.current)
+          const saved = snapshot(title)
+          const text = serializeBoard(saved)
           await bridge.write(target, text)
           if (syncTitle) {
             if (filePathRef.current && libraryPathId(filePathRef.current) !== libraryPathId(target)) {
@@ -651,8 +663,7 @@ export function App() {
           }
           filePathRef.current = target
           setFilePath(target)
-          savedTextRef.current = text
-          setSavedText(text)
+          markSaved(saved)
           saveBoard(sessionIdRef.current, title, itemsRef.current, cameraRef.current, backgroundRef.current, dotsRef.current)
           setLibrary(listLibraryAfterRemember(title, target, itemsRef.current, backgroundRef.current, text, sessionIdRef.current, dotsRef.current))
           toast(`已保存 ${fileLabel(target)}`)
@@ -662,21 +673,22 @@ export function App() {
         const title = boardNameFromPath(download)
         nameRef.current = title
         setName(title)
-        const text = boardText(title, itemsRef.current, cameraRef.current, backgroundRef.current, dotsRef.current)
+        const saved = snapshot(title)
+        const text = serializeBoard(saved)
         const blob = new Blob([text], { type: 'application/json' })
         const link = document.createElement('a')
         link.href = URL.createObjectURL(blob)
         link.download = download
         link.click()
         URL.revokeObjectURL(link.href)
-        setSavedText(text)
+        markSaved(saved)
         setLibrary(listLibraryAfterRemember(title, null, itemsRef.current, backgroundRef.current, text, sessionIdRef.current, dotsRef.current))
         toast('已下载到本地')
       } catch (error) {
         toast(explainFileError(error))
       }
     },
-    [toast],
+    [markSaved, snapshot, toast],
   )
 
   const boardHeldBehindHome = () => itemsRef.current.length > 0 || !!filePathRef.current || dirtyRef.current
@@ -907,12 +919,13 @@ export function App() {
     if (!bridge?.write || !bridge.rename || !current) return true
     const title = nameRef.current.trim() || '未命名'
     try {
-      const text = boardText(title, itemsRef.current, cameraRef.current, backgroundRef.current, dotsRef.current)
-      if (text === savedTextRef.current && namesMatchPath(title, current)) return true
-      if (text !== savedTextRef.current) {
+      const saved = snapshot(title)
+      const changed = !sameBoard(saved, savedBoardRef.current)
+      if (!changed && namesMatchPath(title, current)) return true
+      const text = serializeBoard(saved)
+      if (changed) {
         await bridge.write(current, text)
-        savedTextRef.current = text
-        setSavedText(text)
+        markSaved(saved)
       }
       if (boardNameFromPath(current) === title) {
         setLibrary(listLibraryAfterRemember(title, current, itemsRef.current, backgroundRef.current, text, sessionIdRef.current, dotsRef.current))
@@ -923,19 +936,19 @@ export function App() {
       setFilePath(next)
       forgetEntry(libraryPathId(current))
       const finalName = boardNameFromPath(next)
-      const packed = boardText(finalName, itemsRef.current, cameraRef.current, backgroundRef.current, dotsRef.current)
+      const final = snapshot(finalName)
+      const packed = finalName === title && sameBoard(saved, final) ? text : serializeBoard(final)
       if (packed !== text) await bridge.write(next, packed)
       nameRef.current = finalName
       setName(finalName)
-      savedTextRef.current = packed
-      setSavedText(packed)
+      markSaved(final)
       setLibrary(listLibraryAfterRemember(finalName, next, itemsRef.current, backgroundRef.current, packed, sessionIdRef.current, dotsRef.current))
       return true
     } catch (error) {
       toast(explainFileError(error))
       return false
     }
-  }, [toast])
+  }, [markSaved, snapshot, toast])
 
   // Blurring the title and clicking Home can request the same rename at once.
   const closeBoard = useCallback(() => {
@@ -1219,11 +1232,10 @@ export function App() {
   }
 
   useEffect(() => {
-    if (boot.items.length === 0) return
+    if (!homeOpenRef.current || boot.items.length === 0) return
     // A cached board is not an open file. Only a successful read or save binds a path.
-    const linked = listLibrary().filter((entry) => entry.sessionId === boot.sessionId)
-    if (linked.some(entry => entry.path) || (homeOpenRef.current && linked.length)) return
-    if (homeOpenRef.current) saveBoard(boot.sessionId, boot.name, boot.items, boot.camera, boot.background, boot.dots)
+    if (listLibrary().some(entry => entry.sessionId === boot.sessionId)) return
+    saveBoard(boot.sessionId, boot.name, boot.items, boot.camera, boot.background, boot.dots)
     setLibrary(listLibraryAfterRemember(boot.name, null, boot.items, boot.background, undefined, boot.sessionId, boot.dots))
   }, [boot])
 
@@ -1238,7 +1250,18 @@ export function App() {
   useEffect(() => {
     if (homeOpen) return
     const timer = window.setTimeout(() => {
-      if (!saveBoard(sessionIdRef.current, name, items, camera, background, dots) && !filePathRef.current) {
+      const session = sessionIdRef.current
+      const prev = lastCache.current
+      const sameContent = prev?.session === session && prev.items === items &&
+        prev.background === background && prev.dots === dots
+      // The home thumbnail fits all items and does not depend on the viewport.
+      if (sameContent && prev.name === name) {
+        if (prev.stored) saveView(session, camera)
+        return
+      }
+      const stored = saveBoard(session, name, items, camera, background, dots)
+      lastCache.current = { session, name, items, background, dots, stored }
+      if (!stored && !filePathRef.current) {
         toast('浏览器这次没能存下画板')
         return
       }
@@ -1250,7 +1273,7 @@ export function App() {
           background,
           items,
         })
-        void captureLibraryThumb(entry.id, items, background, dots)
+        if (!sameContent || !entry.thumb) void captureLibraryThumb(entry.id, items, background, dots)
       }
     }, 180)
     return () => window.clearTimeout(timer)
@@ -1315,10 +1338,10 @@ export function App() {
       const prev = itemsRef.current
       const next = prev.map((item) => (item.type === 'text' ? fitTextItem(item) : item))
       if (sameItems(prev, next)) return
-      const clean = boardText(nameRef.current, prev, cameraRef.current, backgroundRef.current, dotsRef.current) === savedTextRef.current
+      const clean = sameBoard(snapshot(nameRef.current), savedBoardRef.current)
       itemsRef.current = next
       setItems(next)
-      if (clean) setSavedText(boardText(nameRef.current, next, cameraRef.current, backgroundRef.current, dotsRef.current))
+      if (clean) markSaved(snapshot(nameRef.current))
     }
     if (document.fonts?.ready) void document.fonts.ready.then(refit)
     else refit()
@@ -1607,13 +1630,15 @@ export function App() {
   return (
     <BoardProvider value={live.current}>
       <div className={`app ${notionOpen ? 'notion-open' : ''}`}>
-        <BoardCanvas />
-        <TopBar />
-        <Toolbar />
-        <PenBar />
-        <ArrowBar />
-        <SelectionBar />
-        <Minimap />
+        {!homeOpen && <>
+          <BoardCanvas />
+          <TopBar />
+          <Toolbar />
+          <PenBar />
+          <ArrowBar />
+          <SelectionBar />
+          <Minimap />
+        </>}
         <NotionPanel />
         {helpOpen && <HelpDialog />}
         {shareLinks && <ShareDialog />}

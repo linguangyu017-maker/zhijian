@@ -64,6 +64,16 @@ assert.equal(api.rebase('一二三四', '零一二三四', runs)[0].start, 2)
 assert.equal(api.validLink('file:///test'), undefined)
 const table = api.createItem('table', { x: 0, y: 0 }, 't', 1, api.DEFAULT_PREFS)
 const [legacy] = roundtrip([{ ...table, cellMedia: undefined }])
+const snapshot = { name: '测试', items: [legacy], camera, background: '#ffffff', dots: true }
+assert.equal(api.sameBoard(snapshot, JSON.parse(JSON.stringify(snapshot))), true)
+assert.equal(api.sameBoard(snapshot, { ...snapshot, camera: { ...camera, panX: 90 } }), false)
+assert.equal(api.sameBoard(snapshot, { ...snapshot, dots: false }), false)
+assert.equal(api.sameBoard(snapshot, { ...snapshot, name: '改名' }), false)
+const edited = api.writeTableCell(legacy, 0, 1, '测试')
+assert.equal(api.sameItems(snapshot.items, [edited]), false)
+assert.equal(api.sameItems(snapshot.items, [api.writeTableCell(edited, 0, 1, '')]), true)
+assert.equal(api.sameItems(snapshot.items, [api.resizeTrack(legacy, { axis: 'row', index: 1 }, 30)]), false)
+assert.equal(api.sameItems(snapshot.items, [{ ...legacy, rotation: 30 }]), false)
 assert.ok(legacy.cellMedia.every(m => m === null))
 const image = {type:'image', src:'data:image/png;base64,AA==', name:'one'}
 const video = {type:'video', src:'data:video/webm;base64,Ag==', poster:image.src, name:'two'}
@@ -98,6 +108,22 @@ assert.deepEqual(inserted.cellMedia.slice(10,12),[image,video])
 assert.equal(inserted.cellMedia[5],null)
 assert.equal(inserted.cells[5],'')
 assert.equal(inserted.cellFills[5],'')
+const [removed] = roundtrip([api.deleteTableTracks(api.deleteTableTracks(inserted,'row',[1]),'col',[1])])
+for (const key of ['cells','cellFills','cellMedia','rowHeights','colWidths','w','h']) {
+  assert.deepEqual(removed[key],taller[key],key)
+}
+const lastCell = api.deleteTableTracks(api.deleteTableTracks(inserted,'row',[0,3,1]),'col',[3,1,0])
+assert.deepEqual(lastCell.cells,['caption'])
+assert.deepEqual(lastCell.cellMedia,[image])
+assert.deepEqual(lastCell.cellFills,['#eeeeee'])
+assert.equal(lastCell.w,140)
+assert.equal(lastCell.h,86)
+for (const axis of ['row','col']) {
+  assert.equal(api.deleteTableTracks(lastCell,axis,[0]),lastCell)
+  for (const invalid of [[1.5],[-1],[1,4],[],[3,0,1,2]]) assert.equal(api.deleteTableTracks(inserted,axis,invalid),inserted)
+  const locked = {...inserted,locked:true}
+  assert.equal(api.deleteTableTracks(locked,axis,[1]),locked)
+}
 const anchor = {row:2,col:3}
 const range = api.cellRange(anchor, {row:1,col:2})
 assert.deepEqual(range,[anchor,{row:2,col:2},{row:1,col:3},{row:1,col:2}])
@@ -124,6 +150,8 @@ assert.deepEqual(api.tableLayout(invalidSizes),api.tableLayout(legacy))
 const rotatedTable = {...inserted,rotation:37}
 const corner = t=>api.rotatePoint({x:t.x,y:t.y},{x:t.x+t.w/2,y:t.y+t.h/2},t.rotation)
 const beforeDrag = corner(rotatedTable)
+const afterDelete = corner(api.deleteTableTracks(rotatedTable,'col',[2]))
+assert.ok(Math.hypot(beforeDrag.x-afterDelete.x,beforeDrag.y-afterDelete.y)<1e-6)
 const afterDrag = corner(api.resizeTrack(rotatedTable,{axis:'col',index:1},75))
 assert.ok(Math.hypot(beforeDrag.x-afterDrag.x,beforeDrag.y-afterDrag.y)<1e-8)
 const dividerPoint = api.rotatePoint({x:rotatedTable.x+230,y:rotatedTable.y+20},

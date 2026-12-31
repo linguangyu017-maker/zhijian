@@ -1,7 +1,7 @@
 {
   "name": "zhijian",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.3",
   "description": "一块可以接上 Notion 的白板",
   "author": "纸间",
   "type": "module",
@@ -10,7 +10,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "pack": "npm run build && node electron/make-icon.cjs && electron-builder --win portable"
+    "pack": "npm run build && node electron/make-icon.cjs && electron-builder --win --publish never"
   },
   "dependencies": {
     "react": "^19.0.0",
@@ -33,14 +33,22 @@
     },
     "files": [
       "dist/**/*",
-      "electron/**/*",
+      "electron/{main,preload,server,shares}.cjs",
+      "!node_modules/**/*.js",
+      "!node_modules/**/*.mjs",
       "build/icon.ico",
       "package.json"
     ],
     "asar": true,
+    "electronLanguages": ["zh-CN", "zh-TW", "en-US"],
+    "compression": "maximum",
     "npmRebuild": false,
     "win": {
       "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
         {
           "target": "portable",
           "arch": ["x64"]
@@ -49,6 +57,13 @@
       "icon": "build/icon.ico",
       "executableName": "zhijian",
       "signAndEditExecutable": false
+    },
+    "nsis": {
+      "artifactName": "纸间-安装版.exe",
+      "oneClick": true,
+      "perMachine": false,
+      "differentialPackage": false,
+      "runAfterFinish": false
     },
     "portable": {
       "artifactName": "纸间.exe"

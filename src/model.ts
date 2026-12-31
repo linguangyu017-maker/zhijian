@@ -25,7 +25,23 @@ export function cloneData<T>(value: T): T {
 }
 
 export function sameItems(a: Item[], b: Item[]) {
-  return JSON.stringify(a) === JSON.stringify(b)
+  return a === b || (a.length === b.length && a.every((item, i) => sameData(item, b[i])))
+}
+
+// Board data is immutable and JSON-shaped. Skip shared subtrees and compare
+// only changed fields, treating absent optional properties like undefined.
+function sameData(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
+  if (Array.isArray(a)) {
+    return Array.isArray(b) && a.length === b.length && a.every((v, i) => sameData(v, b[i]))
+  }
+  if (Array.isArray(b)) return false
+  const left = a as Record<string, unknown>
+  const right = b as Record<string, unknown>
+  for (const key of Object.keys(left)) if (!sameData(left[key], right[key])) return false
+  for (const key of Object.keys(right)) if (right[key] !== undefined && !Object.hasOwn(left, key)) return false
+  return true
 }
 
 export function nextZ(items: Item[]) {
@@ -240,7 +256,30 @@ function boardKey(sessionId: string) {
   return `zhijian.board.v1.${sessionId}`
 }
 
+function viewKey(sessionId: string) {
+  return `zhijian.view.v1.${sessionId}`
+}
+
+// A pan changes only three numbers. Avoid copying embedded media to localStorage.
+export function saveView(sessionId: string, camera: Camera) {
+  try {
+    localStorage.setItem(viewKey(sessionId), JSON.stringify(camera))
+  } catch {
+    // A full cache still contains the last view saved with the document.
+  }
+}
+
 export type BoardFile = { name: string; items: Item[]; camera: Camera; background: string; dots: boolean }
+
+export function sameBoard(a: BoardFile, b: BoardFile) {
+  return a.name === b.name && a.background === b.background && a.dots === b.dots &&
+    a.camera.panX === b.camera.panX && a.camera.panY === b.camera.panY && a.camera.zoom === b.camera.zoom &&
+    sameItems(a.items, b.items)
+}
+
+export function serializeBoard(board: BoardFile) {
+  return boardText(board.name, board.items, board.camera, board.background, board.dots)
+}
 
 export function boardText(name: string, items: Item[], camera: Camera, background: string, dots = true) {
   return JSON.stringify({ version: 1, name, items, camera, background: boardBackground(background), dots }, null, 2)
@@ -267,9 +306,18 @@ export function parseBoard(raw: string): BoardFile | null {
 
 export function loadBoard(sessionId: string, legacy = false): BoardFile | null {
   try {
-    const raw = localStorage.getItem(boardKey(sessionId)) || (legacy ? localStorage.getItem('zhijian.board.v1') : null)
-    if (!raw) return null
-    return parseBoard(raw)
+    const raw = localStorage.getItem(boardKey(sessionId))
+    if (!raw) return legacy ? parseBoard(localStorage.getItem('zhijian.board.v1') || 'null') : null
+    const board = parseBoard(raw)
+    if (!board) return null
+    try {
+      const view = localStorage.getItem(viewKey(sessionId))
+      const camera = view && JSON.parse(view)
+      if (isCamera(camera)) board.camera = camera
+    } catch {
+      // Ignore invalid view data without losing the document.
+    }
+    return board
   } catch {
     return null
   }
@@ -277,7 +325,8 @@ export function loadBoard(sessionId: string, legacy = false): BoardFile | null {
 
 export function saveBoard(sessionId: string, name: string, items: Item[], camera: Camera, background: string, dots = true) {
   try {
-    localStorage.setItem(boardKey(sessionId), boardText(name, items, camera, background, dots))
+    localStorage.setItem(boardKey(sessionId), JSON.stringify({ version: 1, name, items, camera, background: boardBackground(background), dots }))
+    localStorage.removeItem(viewKey(sessionId))
     return true
   } catch {
     return false
@@ -1086,6 +1135,16 @@ export function insertTableTrack(item: Table, axis: TableAxis, index: number) {
   return axis === 'col'
     ? resizeTable(item, item.rows, item.cols + 1, index)
     : resizeTable(item, item.rows + 1, item.cols, index)
+}
+
+export function deleteTableTracks(item: Table, axis: TableAxis, indices: number[]) {
+  const count = axis === 'col' ? item.cols : item.rows
+  if (item.locked || !indices.length || indices.some(i => !Number.isInteger(i) || i < 0 || i >= count)) return item
+  const removed = new Set(indices)
+  if (removed.size >= count) return item
+  const keep = (key: TableAxis, length: number) =>
+    Array.from({ length }, (_, i) => i).filter(i => key !== axis || !removed.has(i))
+  return remapTable(item, keep('row', item.rows), keep('col', item.cols))
 }
 
 export function resizeTable(item: Table, nextRows: number, nextCols: number, insertAt?: number) {

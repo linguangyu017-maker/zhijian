@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react'
+import { memo, type CSSProperties } from 'react'
 import { tableLayout } from '../tableLayout'
 import { useBoard } from '../context'
 import { contrastInk, inkOn } from '../geometry'
@@ -32,8 +32,17 @@ function placed(item: Item): CSSProperties {
 import { figurePath, padding } from '../flow'
 import { RichText } from './RichEditor'
 import { markStyle } from '../rich'
-export function ItemView({ item, editing, cell, selected, dropCell }: { item: Item; editing: boolean; cell?: TableCell | null; selected?: boolean; dropCell?: TableCell }) {
-  const board = useBoard()
+type ItemProps = {
+  item: Item
+  background: string
+  editing: boolean
+  cell?: TableCell | null
+  selectedCells?: TableCell[]
+  selected: boolean
+  dropCell?: TableCell
+}
+
+export const ItemView = memo(function ItemView({ item, background, editing, cell, selectedCells, selected, dropCell }: ItemProps) {
   if (item.type === 'arrow' || item.type === 'path') return null
   const style = placed(item)
   if (item.type === 'sticky') {
@@ -80,9 +89,9 @@ export function ItemView({ item, editing, cell, selected, dropCell }: { item: It
   }
   if (item.type === 'table') {
     const layout = tableLayout(item)
-    const range = selected && board.selectedCells.length > 1
-      ? new Set(board.selectedCells.map(c => c.row * item.cols + c.col)) : null
-    const ink = inkOn(item.fill, board.background)
+    const range = selectedCells && selectedCells.length > 1
+      ? new Set(selectedCells.map(c => c.row * item.cols + c.col)) : null
+    const ink = inkOn(item.fill, background)
     const wash = ink === '#221E1A' ? 'rgba(34, 30, 26, 0.07)' : 'rgba(251, 248, 243, 0.14)'
     return (
       <div
@@ -150,7 +159,7 @@ export function ItemView({ item, editing, cell, selected, dropCell }: { item: It
     )
   }
   const [px,pt,pb]=padding(item)
-  const ink = inkOn(item.fill, board.background)
+  const ink = inkOn(item.fill, background)
   return (
     <div className={`item shape ${item.type}`} style={{ ...style, color: ink }}>
       {item.figure ? <svg className="diamond-svg"><path d={figurePath(item.figure,item.w,item.h)} fill={item.fill} stroke={item.stroke} strokeWidth="1.8" strokeLinejoin="round"/></svg> : item.type === 'diamond' ? (
@@ -167,7 +176,7 @@ export function ItemView({ item, editing, cell, selected, dropCell }: { item: It
       )}
     </div>
   )
-}
+})
 
 function MindView({ item, editing, selected, style }: { item: MindItem; editing: boolean; selected: boolean; style: CSSProperties }) {
   const board = useBoard()

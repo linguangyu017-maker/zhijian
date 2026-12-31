@@ -6,10 +6,12 @@ import type { Hsv } from '../color'
 import { FigurePicker, LineTools } from './FlowTools'
 import { SelectionMarks } from './TextMarks'
 import { cellIndex, cellPreviewId, clearCellMedia, previewMedia } from '../cellMedia'
+import { fullTracks } from '../cellSelection'
+import type { TableAxis } from '../tableLayout'
 import type { TableCell, TableItem } from '../types'
 import { useBoard } from '../context'
 import { addMindChild, canGrowMind, mindAnchor, mindParentId, refitMind, removeMindNode } from '../mind'
-import { applyStyle, editableField, paintTableCells, resizeTable, reverseArrow, tableCellFill, TABLE_MAX_COLS, TABLE_MAX_ROWS } from '../model'
+import { applyStyle, deleteTableTracks, editableField, paintTableCells, resizeTable, reverseArrow, tableCellFill, TABLE_MAX_COLS, TABLE_MAX_ROWS } from '../model'
 import type { AlignX, AlignY, DistributeAxis, Item, ObjectAlign, StylePatch, Tool } from '../types'
 import { BOARD_BACKGROUNDS, FONT_SIZES, PEN_STYLES, PEN_WIDTHS, TEXT_FONTS, fontIdOf, penLook } from '../types'
 import type { FontId, PenStyle } from '../types'
@@ -368,6 +370,7 @@ export function SelectionBar() {
     return (
       <div className="selection-bar" aria-label="单元格多选">
         <span className="cell-count" role="status">已选 {board.selectedCells.length} 格</span>
+        <TrackDeletion table={primary} />
         <span className="rule" />
         <span>底色</span>
         <CellColor table={primary} />
@@ -385,6 +388,8 @@ export function SelectionBar() {
       {!locked && primary.type === 'table' && !many && board.editingCell && (
         <CellMediaTools table={primary} cell={board.editingCell} />
       )}
+      {!locked && primary.type === 'table' && !many && board.editingCell && (primary.rows === 1 || primary.cols === 1) &&
+        <TrackDeletion table={primary} />}
       {uniform && !locked && primary.type === 'sticky' && <ColorControl label="便签颜色" color={primary.color} field="sticky" />}
       {uniform && !locked && (primary.type === 'rect' || primary.type === 'ellipse' || primary.type === 'diamond' || primary.type === 'table') && (
         <>
@@ -679,6 +684,35 @@ function CellMediaTools({ table, cell, close }: { table: TableItem; cell: TableC
   )
 }
 
+function TrackDeletion({ table, close }: { table: TableItem; close?: () => void }) {
+  const board = useBoard()
+  const cells = board.selectedCells
+  const anchor = cells[0]
+  if (!anchor || table.locked || board.viewOnly) return null
+
+  function button(axis: TableAxis) {
+    const name = axis === 'row' ? '行' : '列'
+    const count = axis === 'row' ? table.rows : table.cols
+    const indices = fullTracks(table, cells, axis)
+    // A context click inside a single row or column also targets that track.
+    if (close && !indices.length && cells.every(cell => cell[axis] === anchor[axis])) indices.push(anchor[axis])
+    if (!indices.length || indices.length >= count) return null
+    const label = indices.length === 1 ? `删除第 ${indices[0] + 1} ${name}` : `删除所选 ${indices.length} ${name}`
+    const remove = () => {
+      const next = deleteTableTracks(table, axis, indices)
+      if (next === table) return
+      board.setEditingId(null)
+      board.commit(board.itemsRef.current.map(item => item.id === table.id ? next : item))
+      const nearest = Math.min(...indices, count - indices.length - 1)
+      board.setEditingCell({ ...anchor, [axis]: nearest })
+      close?.()
+    }
+    return <button type="button" className={close ? 'danger' : 'text-button danger delete-track'}
+      onClick={remove} title={label + '及其中的内容，可撤销'}>{label}</button>
+  }
+  return <>{button('row')}{button('col')}</>
+}
+
 function TableExtent({ item }: { item: Extract<Item, { type: 'table' }> }) {
   const board = useBoard()
   const set = (rows: number, cols: number) => {
@@ -693,7 +727,7 @@ function TableExtent({ item }: { item: Extract<Item, { type: 'table' }> }) {
     <>
       <span className="rule" />
       <div className="font-size">
-        <button type="button" aria-label="减少一行" disabled={item.rows <= 1} onClick={() => set(item.rows - 1, item.cols)}>
+        <button type="button" aria-label="减少一行" title="删除最后一行" disabled={item.rows <= 1} onClick={() => set(item.rows - 1, item.cols)}>
           −
         </button>
         <span className="table-count">{item.rows} 行</span>
@@ -702,7 +736,7 @@ function TableExtent({ item }: { item: Extract<Item, { type: 'table' }> }) {
         </button>
       </div>
       <div className="font-size">
-        <button type="button" aria-label="减少一列" disabled={item.cols <= 1} onClick={() => set(item.rows, item.cols - 1)}>
+        <button type="button" aria-label="减少一列" title="删除最后一列" disabled={item.cols <= 1} onClick={() => set(item.rows, item.cols - 1)}>
           −
         </button>
         <span className="table-count">{item.cols} 列</span>
@@ -977,17 +1011,18 @@ export function Menu() {
   const locked = selected.length > 0 && selected.every((item) => item.locked)
   const grouped = selected.some((item) => item.groupId)
   const left = Math.min(board.menu.x, window.innerWidth - 196)
-  const top = Math.min(board.menu.y, window.innerHeight - 420)
+  const top = Math.max(0, Math.min(board.menu.y, window.innerHeight - (primary?.type === 'table' ? 500 : 420)))
   const close = () => board.setMenu(null)
   if (primary?.type === 'table' && selected.length === 1 && !locked && board.selectedCells.length > 1) {
     return (
       <>
         <button type="button" className="scrim" aria-label="关闭菜单" onClick={close} />
-        <div className="menu" style={{ left, top: Math.min(board.menu.y, window.innerHeight - 184) }} role="menu">
+        <div className="menu" style={{ left, top: Math.max(0, Math.min(board.menu.y, window.innerHeight - 250)) }} role="menu">
           <button type="button" onClick={() => { board.copySelection(); close() }}>复制所选格子</button>
           <button type="button" onClick={() => { void board.copyImage(); close() }}>复制为图片</button>
           <button type="button" onClick={() => { board.setEditingCell(board.editingCell); close() }}>取消多选</button>
           <button type="button" className="danger" onClick={() => { board.clearSelectedCells(); close() }}>清空所选 {board.selectedCells.length} 格内容</button>
+          <TrackDeletion table={primary} close={close} />
         </div>
       </>
     )
@@ -997,7 +1032,10 @@ export function Menu() {
       <button type="button" className="scrim" aria-label="关闭菜单" onClick={close} />
       <div className="menu" style={{ left, top }} role="menu">
         {primary?.type === 'table' && !locked && selected.length === 1 && board.editingCell && (
-          <CellMediaTools table={primary} cell={board.editingCell} close={close} />
+          <>
+            <CellMediaTools table={primary} cell={board.editingCell} close={close} />
+            <TrackDeletion table={primary} close={close} />
+          </>
         )}
         {primary?.type === 'video' && selected.length === 1 && (
           <button type="button" onClick={() => { board.setPreview(primary.id); close() }}>
@@ -1068,7 +1106,7 @@ export function Menu() {
           放到最后
         </button>
         <button type="button" className="danger" onClick={() => { board.deleteIds(board.selection); close() }} disabled={!selected.length}>
-          删除
+          {primary?.type === 'table' && selected.length === 1 ? '删除整张表格' : '删除'}
         </button>
       </div>
     </>

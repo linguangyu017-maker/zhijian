@@ -30,10 +30,13 @@ export function NotionPanel() {
   const toast = board.toast
 
   useEffect(() => {
+    if (!notionOpen) return
     const stored = readStored(TOKEN_KEY)
     if (!stored) return
-    connectNotion(stored).then(setStatus).catch(() => setStatus(''))
-  }, [])
+    let stop = false
+    connectNotion(stored).then(value => { if (!stop) setStatus(value) }).catch(() => { if (!stop) setStatus('') })
+    return () => { stop = true }
+  }, [notionOpen])
 
   useEffect(() => {
     if (!notionOpen || !readStored(TOKEN_KEY)) return

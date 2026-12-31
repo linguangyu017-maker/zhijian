@@ -2,9 +2,9 @@ import { endpoints, padding } from '../flow'
 import { RichEditor } from './RichEditor'
 import { handleMarkShortcut } from './TextMarks'
 import { markStyle } from '../rich'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent } from 'react'
-import { useBoard } from '../context'
+import { useBoard, type BoardApi } from '../context'
 import {
   anchorPoint,
   arrowSegments, connectionCenter,
@@ -18,6 +18,7 @@ import {
   itemBounds,
   marqueeHits,
   normalizeRect,
+  orderedItems,
   resolveEnds,
   rotatePoint,
   rotationOf,
@@ -127,6 +128,49 @@ function spunHandles(item: Item, items: Item[], cam: Camera) {
   return spun
 }
 
+type SceneProps = Pick<BoardApi, 'items' | 'background' | 'selection' | 'editingId' | 'editingCell' | 'selectedCells'> & { dropCell?: CellTarget }
+
+const Scene = memo(function Scene(board: SceneProps) {
+  const selected = new Set(board.selection)
+  return orderedItems(board.items).map(item => {
+    if (item.type === 'arrow') {
+      const { a, b } = resolveEnds(item, board.items)
+      const center=connectionCenter(a,b,item.route)
+      const parts = arrowSegments(a,b,item.route)
+      return (
+        <svg key={item.id} className="ink" style={{ zIndex: item.z }}>
+          <g stroke={item.stroke} strokeWidth={item.strokeWidth} strokeLinejoin="round" fill="none">
+            <path d={segmentsToPath(parts)} strokeDasharray={item.dashed?'8 6':undefined} />
+            {endpoints(parts,item,item.strokeWidth).map(({d,fill},i)=>d && <path key={i} d={d} fill={fill?item.stroke:'none'}/>)}
+          </g>
+          {item.label && <text x={center.x} y={center.y} textAnchor="middle" dominantBaseline="central" fontSize={14} fill={item.stroke} stroke={board.background} strokeWidth={5} paintOrder="stroke">{item.label}</text>}
+        </svg>
+      )
+    }
+    if (item.type === 'path') {
+      const look = penLook(item.penStyle, item.strokeWidth)
+      return (
+        <svg key={item.id} className="ink" style={{ zIndex: item.z }}>
+          <polyline
+            points={item.points.map((point) => `${point.x},${point.y}`).join(' ')}
+            fill="none"
+            stroke={item.stroke}
+            strokeWidth={item.strokeWidth}
+            strokeLinecap={look.cap}
+            strokeLinejoin={look.join}
+            strokeDasharray={look.dash || undefined}
+            opacity={look.opacity}
+          />
+        </svg>
+      )
+    }
+    const activeCell = item.type === 'table' && (item.id === board.editingId || selected.has(item.id)) ? board.editingCell : null
+    return <ItemView key={item.id} item={item} background={board.background} selectedCells={activeCell ? board.selectedCells : undefined}
+      editing={item.id === board.editingId} cell={activeCell}
+      dropCell={board.dropCell?.tableId === item.id ? board.dropCell : undefined} selected={selected.has(item.id)} />
+  })
+})
+
 export function BoardCanvas() {
   const board = useBoard()
   const gesture = useRef<Gesture | null>(null)
@@ -146,8 +190,8 @@ export function BoardCanvas() {
       event.preventDefault()
       if (board.editingRef.current) return
       const cam = board.cameraRef.current
-      const rect = el.getBoundingClientRect()
       if (event.ctrlKey) {
+        const rect = el.getBoundingClientRect()
         const zoom = clamp(cam.zoom * Math.exp(-event.deltaY * 0.0016), 0.15, 2.6)
         const sx = event.clientX - rect.left
         const sy = event.clientY - rect.top
@@ -447,10 +491,19 @@ export function BoardCanvas() {
   }
 
   function onPointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    const g = gesture.current
+    // The world point under the pointer stays fixed while panning.
+    if (g?.kind === 'pan') {
+      board.setCamera({
+        ...board.cameraRef.current,
+        panX: g.panX + (event.clientX - g.sx),
+        panY: g.panY + (event.clientY - g.sy),
+      })
+      return
+    }
     const local = localPoint(event)
     const world = screenToWorld(local.x, local.y, board.cameraRef.current)
     rememberWorld(world)
-    const g = gesture.current
     if (!g) {
       const active = board.space ? 'hand' : board.toolRef.current
       if (active === 'hand') {
@@ -502,14 +555,6 @@ export function BoardCanvas() {
       const layout = tableLayout(next)
       const size = (column ? layout.widths : layout.heights)[g.divider.index]
       setSizeTip({ left: local.x + 16, top: local.y + 18, label: (column ? '列宽 ' : '行高 ') + Math.round(size) })
-      return
-    }
-    if (g.kind === 'pan') {
-      board.setCamera({
-        ...board.cameraRef.current,
-        panX: g.panX + (event.clientX - g.sx),
-        panY: g.panY + (event.clientY - g.sy),
-      })
       return
     }
     if (g.kind === 'move') {
@@ -831,15 +876,20 @@ export function BoardCanvas() {
 
   const { camera } = board
   const gap = GRID * camera.zoom
+  // Extend the grid one tile past each edge so panning only moves its layer.
   const gridStyle = {
-    backgroundColor: board.background,
-    backgroundImage: board.dots ? `radial-gradient(circle, ${paperDots(board.background)} 1.15px, transparent 1.25px)` : 'none',
+    inset: -gap,
+    backgroundImage: `radial-gradient(circle, ${paperDots(board.background)} 1.15px, transparent 1.25px)`,
     backgroundSize: `${gap}px ${gap}px`,
-    backgroundPosition: `${((camera.panX % gap) + gap) % gap}px ${((camera.panY % gap) + gap) % gap}px`,
+    transform: `translate(${camera.panX % gap}px, ${camera.panY % gap}px)`,
   }
   const editing = board.items.find((item) => item.id === board.editingId) ?? null
   const showFrame = board.tool !== 'pen'
-  const selected = showFrame ? board.items.filter((item) => board.selection.includes(item.id)) : []
+  const selected = useMemo(() => {
+    if (!showFrame || !board.selection.length) return []
+    const ids = new Set(board.selection)
+    return board.items.filter(item => ids.has(item.id))
+  }, [board.items, board.selection, showFrame])
   const single = selected.length === 1 ? selected[0] : null
 
   return (
@@ -847,7 +897,7 @@ export function BoardCanvas() {
       id="board"
       ref={board.viewportRef}
       className={`viewport ${dropping ? 'dropping' : ''}`}
-      style={gridStyle}
+      style={{ backgroundColor: board.background }}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -863,45 +913,10 @@ export function BoardCanvas() {
       onDragLeave={() => { setDropping(false); setDropCell(undefined) }}
       onDrop={onDrop}
     >
+      {board.dots && <div className="board-grid" style={gridStyle} />}
       <div className="world" style={{ transform: `translate(${camera.panX}px, ${camera.panY}px) scale(${camera.zoom})` }}>
-        {[...board.items]
-          .sort((a, b) => a.z - b.z)
-          .map((item) => {
-            if (item.type === 'arrow') {
-              const { a, b } = resolveEnds(item, board.items)
-              const center=connectionCenter(a,b,item.route)
-              const parts = arrowSegments(a,b,item.route)
-              return (
-                <svg key={item.id} className="ink" style={{ zIndex: item.z }}>
-                  <g stroke={item.stroke} strokeWidth={item.strokeWidth} strokeLinejoin="round" fill="none">
-                    <path d={segmentsToPath(parts)} strokeDasharray={item.dashed?'8 6':undefined} />
-                    {endpoints(parts,item,item.strokeWidth).map(({d,fill},i)=>d && <path key={i} d={d} fill={fill?item.stroke:'none'}/>)}
-                  </g>
-                  {item.label && <text x={center.x} y={center.y} textAnchor="middle" dominantBaseline="central" fontSize={14} fill={item.stroke} stroke={board.background} strokeWidth={5} paintOrder="stroke">{item.label}</text>}
-                </svg>
-              )
-            }
-            if (item.type === 'path') {
-              const look = penLook(item.penStyle, item.strokeWidth)
-              return (
-                <svg key={item.id} className="ink" style={{ zIndex: item.z }}>
-                  <polyline
-                    points={item.points.map((point) => `${point.x},${point.y}`).join(' ')}
-                    fill="none"
-                    stroke={item.stroke}
-                    strokeWidth={item.strokeWidth}
-                    strokeLinecap={look.cap}
-                    strokeLinejoin={look.join}
-                    strokeDasharray={look.dash || undefined}
-                    opacity={look.opacity}
-                  />
-                </svg>
-              )
-            }
-            const activeCell = item.type === 'table' && (item.id === board.editingId || board.selection.includes(item.id)) ? board.editingCell : null
-            return <ItemView key={item.id} item={item} editing={item.id === board.editingId} cell={activeCell}
-              dropCell={dropCell?.tableId === item.id ? dropCell : undefined} selected={board.selection.includes(item.id)} />
-          })}
+        <Scene items={board.items} background={board.background} selection={board.selection} editingId={board.editingId}
+          editingCell={board.editingCell} selectedCells={board.selectedCells} dropCell={dropCell} />
       </div>
       <div className="vignette" />
       <svg className="overlay">

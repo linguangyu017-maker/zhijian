@@ -1,12 +1,18 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { useBoard } from '../context'
-import { itemBounds, unionBounds, viewportWorld } from '../geometry'
+import { itemBounds, orderedItems, unionBounds, viewportWorld } from '../geometry'
 
 export function Minimap() {
   const board = useBoard()
   const ref = useRef<HTMLCanvasElement>(null)
   const map = useRef({ ox: 0, oy: 0, scale: 1 })
+  const scene = useMemo(() => ({
+    bounds: board.items.length ? unionBounds(board.items) : null,
+    boxes: orderedItems(board.items)
+      .filter(item => item.type !== 'arrow' && item.type !== 'path')
+      .map(item => ({ item, bounds: item.type === 'frame' ? item : itemBounds(item, board.items) })),
+  }), [board.items])
 
   useEffect(() => {
     const canvas = ref.current
@@ -17,7 +23,7 @@ export function Minimap() {
     const width = canvas.width
     const height = canvas.height
     const view = viewportWorld(board.camera, viewport.clientWidth, viewport.clientHeight)
-    const content = board.items.length ? unionBounds(board.items) : view
+    const content = scene.bounds ?? view
     const minX = Math.min(view.x, content.x)
     const minY = Math.min(view.y, content.y)
     const maxX = Math.max(view.x + view.w, content.x + content.w)
@@ -30,13 +36,11 @@ export function Minimap() {
     ctx.clearRect(0, 0, width, height)
     ctx.fillStyle = board.background
     ctx.fillRect(0, 0, width, height)
-    for (const item of [...board.items].sort((a, b) => a.z - b.z)) {
-      if (item.type === 'arrow' || item.type === 'path') continue
-      const bounds = itemBounds(item, board.items)
-      const x = ox + (item.type === 'frame' ? item.x : bounds.x) * scale
-      const y = oy + (item.type === 'frame' ? item.y : bounds.y) * scale
-      const w = Math.max(1.5, (item.type === 'frame' ? item.w : bounds.w) * scale)
-      const h = Math.max(1.5, (item.type === 'frame' ? item.h : bounds.h) * scale)
+    for (const { item, bounds } of scene.boxes) {
+      const x = ox + bounds.x * scale
+      const y = oy + bounds.y * scale
+      const w = Math.max(1.5, bounds.w * scale)
+      const h = Math.max(1.5, bounds.h * scale)
       if (item.type === 'frame') {
         ctx.strokeStyle = '#8A8178'
         ctx.lineWidth = 1
@@ -55,7 +59,7 @@ export function Minimap() {
     ctx.strokeStyle = '#C44832'
     ctx.lineWidth = 1.5
     ctx.strokeRect(ox + view.x * scale, oy + view.y * scale, view.w * scale, view.h * scale)
-  }, [board.background, board.camera, board.items, board.viewportRef])
+  }, [board.background, board.camera, scene, board.viewportRef])
 
   function jump(event: ReactPointerEvent<HTMLCanvasElement>) {
     const viewport = board.viewportRef.current
